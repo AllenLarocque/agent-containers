@@ -584,7 +584,20 @@ migstate; oldfork; oldtags "${OLD_FORK_TAGS/'creation,deletion,update'/'deletion
 refuses "protect-fork in the old shape, protect-fork-tags altered + --migrate: refused" 'protect-fork-tags on allen/repo1 is not the shape --migrate renames' run protect allen/repo1 --vault agent-p1 --migrate
 check "  neither is changed (both checked before the first PUT)" lacks "$GHLOG" "$NOPUT"
 migstate; oldfork "${OLD_FORK/'upd:false'/'upd:true'}"
-refuses "old protect-fork whose update rule allows fetch-and-merge + --migrate: refused" 'refusing to modify' run protect allen/repo1 --vault agent-p1 --migrate
+check "old protect-fork whose update rule allows fetch-and-merge (Sync fork) + --migrate: succeeds" run protect allen/repo1 --vault agent-p1 --migrate
+check "  PUT to its id naming agent-fence"               grep -q '"name": *"agent-fence"' "$STATE/ruleset-put-4"
+check "  the PUT does not carry fetch-and-merge over"    lacks "$STATE/ruleset-put-4" 'update_allows_fetch_and_merge'
+migstate; oldtags "${OLD_FORK_TAGS/'upd:false'/'upd:true'}"
+check "old protect-fork-tags whose update rule allows fetch-and-merge + --migrate: succeeds" run protect allen/repo1 --vault agent-p1 --migrate
+check "  PUT to its id naming agent-fence-tags"          grep -q '"name": *"agent-fence-tags"' "$STATE/ruleset-put-5"
+migstate; oldfork "${OLD_FORK/'refs/heads/fix/**'/'refs/heads/extra/**,refs/heads/fix/**'}"
+oldfork "$(sed 's/upd:false$/upd:true/' <<<"$(cat "$STATE/ruleset-norm-protect-fork")")"
+refuses "protect-fork with fetch-and-merge on and a third exclude + --migrate: still refused" 'refusing to modify' run protect allen/repo1 --vault agent-p1 --migrate
+check "  no PUT"                                         lacks "$GHLOG" "$NOPUT"
+migstate; fencepair
+echo "${FENCE_NORM/'upd:false'/'upd:true'}" > "$STATE/ruleset-norm-agent-fence"
+OUT=$(run protect allen/repo1 --vault agent-p1 2>&1) || true
+check "agent-fence with fetch-and-merge on is still drift (not accepted as the template)" bash -c '! grep -q "SKIP (done): ruleset agent-fence on .* matches the template" <<<"$1"' _ "$OUT"
 migstate; oldfork
 OUT=$(run protect allen/repo1 --vault agent-p1 2>&1); rc=$?
 check "old protect-fork without --migrate: exits 0"        test "$rc" -eq 0

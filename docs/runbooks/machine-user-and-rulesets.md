@@ -121,7 +121,7 @@ Without `--migrate`, a `protect-fork` in exactly the hand-made shape is left alo
 1. A `protect-fork` in exactly the hand-made shape is renamed `agent-fence` and gets the full list of allowed names. The tool prints the old and the new list.
 2. A `protect-fork-tags` in exactly the hand-made shape is renamed `agent-fence-tags`.
 
-Both are checked before either is changed: if either is not exactly the hand-made shape, the tool stops with a message and changes neither. If `protect-fork` still sits beside an existing `agent-fence`, it is left, and the tool warns you to remove it by hand because it still limits the agent to `fix/` and `feature/`.
+"The hand-made shape" counts either value of **Allow fetch and merge** on the rule that restricts updates: GitHub's **Sync fork** button can switch it on, and the rename replaces the whole ruleset with the template, which has it off. Both are checked before either is changed: if either is not exactly the hand-made shape, the tool stops with a message and changes neither. If `protect-fork` still sits beside an existing `agent-fence`, it is left, and the tool warns you to remove it by hand because it still limits the agent to `fix/` and `feature/`.
 
 ### `--retire-main-gate`: removing the older main gate
 
