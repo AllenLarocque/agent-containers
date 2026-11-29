@@ -10,8 +10,8 @@ ARG UV_VERSION=0.12.19
 ARG UV_SHA256=23bf5552d220e0842b65c862097b2ebaeba0064b74eda5e565e77fd25969d8c8
 ARG PE_AI_COMMIT=e7ae689751316dfe742f31b32d0d659accd0cc41
 # T3 Code server (MIT; spec §13.1), pinned: sha256 of t3-<ver>-linux-x64.tar.gz from the release's SHA256SUMS.
-ARG T3_VERSION=0.1.11
-ARG T3_SHA256=2b691c07f5bcb5adea4a863d5324aae7db21bd6d82280cec7787836dcaa013e1
+ARG T3_VERSION=0.1.13
+ARG T3_SHA256=64e0f8446d3f618b157d4e5a0a6808ab3c8bf1a1b3e44eab3100e554be05e5d7
 # T3 client/server protocol number: the update agent bumps it when T3's protocol changes, and
 # `agent-up update` compares it to decide re-pairing. 2 = the 0.1.0 protocol; 1 was 0.0.x.
 ENV T3_PROTOCOL=2
