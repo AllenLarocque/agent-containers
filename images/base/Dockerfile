@@ -44,12 +44,14 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
 # ⚠️ Ubuntu's own GDAL only — P3M binary R packages are built against it; never add the ubuntugis PPA.
 # libmagick++-dev and libglpk-dev are runtime deps of P3M binaries (magick via SpaDES.project, igraph), so they live in base.
 # libglpk-dev: the igraph P3M binary (SpaDES.core dep) links libglpk.so.40.
+# libgit2-dev: the gert P3M binary (>= 2.5.0; SpaDES.project's git setup) links the system libgit2,
+#   and a source build needs its headers (gert's fallback download of libgit2 is not allowlisted).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libgdal-dev gdal-bin libgeos-dev libproj-dev libudunits2-dev libsqlite3-dev \
       libcurl4-openssl-dev libssl-dev libxml2-dev \
       libfontconfig1-dev libharfbuzz-dev libfribidi-dev libfreetype6-dev \
       libpng-dev libtiff5-dev libjpeg-dev cmake libmagick++-dev \
-      libglpk-dev \
+      libglpk-dev libgit2-dev \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # RStudio Server, pinned and verified (a mismatch fails the build). Installed here, STARTED only where the

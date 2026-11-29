@@ -22,6 +22,7 @@ check "SpaDES.core NOT preinstalled"   Rscript -e 'stopifnot(!requireNamespace("
 check "terra NOT preinstalled"         Rscript -e 'stopifnot(!requireNamespace("terra", quietly = TRUE))'
 check "gdalinfo"                       gdalinfo --version
 check "gdal can write+read a GeoTIFF"  bash -c 'gdal_create -outsize 2 2 -bands 1 -burn 1 -of GTiff /tmp/s.tif && gdalinfo /tmp/s.tif | grep -q "Driver: GTiff"'
+check "libgit2 present (gert binary and source build)" bash -c 'dpkg -s libgit2-dev >/dev/null && test -f /usr/include/git2.h && ls /usr/lib/x86_64-linux-gnu/libgit2.so.* >/dev/null'
 check "geos/proj present"              bash -c 'dpkg -s libgeos-dev libproj-dev libudunits2-dev'
 check "no ubuntugis PPA"               bash -c 'f=(/etc/apt/sources.list.d/); [ -f /etc/apt/sources.list ] && f+=(/etc/apt/sources.list); test -d /etc/apt/sources.list.d; set +e; grep -rqi ubuntugis "${f[@]}" >/dev/null 2>&1; test $? -eq 1'
 check "tmux"                           tmux -V
