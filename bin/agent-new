@@ -537,7 +537,9 @@ migrate_fence(){ # $1 owner/repo: the hand-made protect-fork rulesets become the
       continue
     fi
     have="$(gh api "repos/$repo/rulesets/$id" --jq "$NORM_JQ")"
-    if [ "$have" != "$oldnorm" ]; then
+    # GitHub's "Sync fork" can leave fetch-and-merge on in the old ruleset; the rename below
+    # replaces the whole ruleset with the template (upd:false), so either value is the hand-made shape
+    if [ "${have/%'|upd:true'/|upd:false}" != "$oldnorm" ]; then
       [ "$MIGRATE" -eq 1 ] || continue   # not the hand-made shape, so not ours to report
       warn "live:     $have"
       warn "expected: $oldnorm"
