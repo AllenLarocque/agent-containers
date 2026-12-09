@@ -40,6 +40,7 @@ pkg-containers.githubusercontent.com
 # shards logs across numbered accounts; add each as it is hit (docs/allowlist-requests.md).
 results-receiver.actions.githubusercontent.com
 productionresultssa10.blob.core.windows.net
+productionresultssa31.blob.core.windows.net
 # --- R package sources used by setupProject/Require/pak
 cloud.r-project.org
 packagemanager.posit.co
