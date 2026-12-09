@@ -64,6 +64,9 @@ locked(){ ( flock -x 9 && "$@" ) 9>"$DIR/.lock"; }
 dec(){ [[ $1 =~ ^[0-9]{1,9}$ ]] || return 1; printf '%s\n' "$((10#$1))"; }
 # The wrapper writes its record only while the record is still its own run (not removed or replaced).
 run_set(){ local run="$1" name="$2"; shift 2; [ "$(status_get "$(sfile "$name")" run)" = "$run" ] && status_set "$(sfile "$name")" "$@"; }
+now_us(){ printf '%s\n' "${EPOCHREALTIME//[.,]/}"; }   # microseconds: deadlines must not be a second short
+# Test-only hooks (a delayed wrapper, a short start wait), honoured only on a test socket like the bypass.
+test_socket(){ [ -n "${AGENT_JOB_SOCKET:-}" ] && [ "$AGENT_JOB_SOCKET" != jobs ]; }
 now_iso(){ date -Iseconds; }
 now_epoch(){ date +%s; }
 
@@ -94,18 +97,25 @@ pid_start(){ # field 22 of /proc/PID/stat; counted after the ")" because the com
   s=$(<"/proc/$1/stat") 2>/dev/null || return 1
   rest=${s##*) }; read -ra f <<<"$rest"; printf '%s\n' "${f[19]}"
 }
-# The recorded state, unless it says running/starting and the process is gone (container restarted, or
-# the server died): then `lost`.
+# A wrapper is identified by pid + start time, as a job is: a reused pid is not our wrapper.
+wrapper_alive(){ # $1 = status file
+  local wp ws; wp=$(status_get "$1" wrapper_pid); ws=$(status_get "$1" wrapper_start)
+  [ -n "$wp" ] && [ -n "$ws" ] && [ "$(pid_start "$wp" 2>/dev/null)" = "$ws" ]
+}
+# The recorded state, except that running/starting means "its wrapper is alive": the wrapper owns the job
+# and its process group until it has recorded the end, even after the job's own process has gone. No live
+# wrapper (container restarted, everything killed): `lost`. A start nobody has claimed for 10 s: `lost`.
 real_state(){
-  local f st pid ps se
+  local f st se
   f=$(sfile "$1"); st=$(status_get "$f" state)
   case "$st" in
-    running)
-      pid=$(status_get "$f" pid); ps=$(status_get "$f" pid_start)
-      [ -n "$pid" ] && [ "$(pid_start "$pid" 2>/dev/null)" = "$ps" ] || st=lost ;;
-    starting)
-      se=$(status_get "$f" started_epoch)
-      [ "$(( $(now_epoch) - ${se:-0} ))" -le 10 ] || st=lost ;;
+    running|starting)
+      if [ -n "$(status_get "$f" wrapper_pid)" ]; then
+        wrapper_alive "$f" || st=lost
+      else
+        se=$(status_get "$f" started_epoch)
+        [ "$st" = starting ] && [ "$(( $(now_epoch) - ${se:-0} ))" -le 10 ] || st=lost
+      fi ;;
   esac
   printf '%s\n' "${st:-unknown}"
 }
@@ -125,21 +135,32 @@ cmd_server(){
 }
 
 # Creates the job's files, once, under the lock. $1 name, $2 run id, $3 cwd, rest = the command.
+# The record comes last, so a failure before it leaves no job behind.
 create_job(){
-  local name="$1" run="$2" cwd="$3" f tmp; shift 3
+  local name="$1" run="$2" cwd="$3" f tmp td=""; shift 3
   f=$(sfile "$name")
   [ ! -e "$f" ] || return 1
   tmp="$DIR/$name.tmp.$$"
-  printf '%s\0' "$@" >"$tmp" && mv -f "$tmp" "$(afile "$name")" || return 2
+  if ! { printf '%s\0' "$@" >"$tmp" && mv -f "$tmp" "$(afile "$name")" && : >"$(lfile "$name")"; }; then
+    rm -f "$tmp" "$(afile "$name")"; return 2
+  fi
   rm -f "$(xfile "$name")"      # a stale stop request must not stop this run
-  : >"$(lfile "$name")"
-  { printf 'state=starting\nrun=%s\nstarted=%s\nstarted_epoch=%s\ncwd=%s\ncommand=' "$run" "$(now_iso)" "$(now_epoch)" "$cwd"; printf '%q ' "$@"; printf '\n'; } >"$tmp" \
-    && mv -f "$tmp" "$f" || return 2
+  if test_socket && [[ ${AGENT_JOB_TEST_ONLY_WRAPPER_DELAY:-} =~ ^[0-9]{1,3}$ ]]; then td="test_delay=$AGENT_JOB_TEST_ONLY_WRAPPER_DELAY"; fi
+  { printf 'state=starting\nrun=%s\nstarted=%s\nstarted_epoch=%s\ncwd=%s\n' "$run" "$(now_iso)" "$(now_epoch)" "$cwd"
+    [ -z "$td" ] || printf '%s\n' "$td"
+    printf 'command='; printf '%q ' "$@"; printf '\n'; } >"$tmp" && mv -f "$tmp" "$f" \
+    || { rm -f "$tmp" "$f" "$(afile "$name")"; return 2; }
 }
 drop_job(){ local name="$1" run="$2"; [ "$(status_get "$(sfile "$name")" run)" = "$run" ] || return 0; rm -f "$(sfile "$name")" "$(lfile "$name")" "$(afile "$name")" "$(xfile "$name")"; }
+# start gives up on a wrapper that has not claimed the run; one that has is left to finish.
+unclaimed_fail(){ # $1 name, $2 run: 0 = marked failed, 1 = the wrapper has claimed it (or it changed)
+  local f; f=$(sfile "$1")
+  [ "$(status_get "$f" run)" = "$2" ] && [ "$(status_get "$f" state)" = starting ] && [ -z "$(status_get "$f" wrapper_pid)" ] || return 1
+  status_set "$f" state=failed "reason=the job's wrapper did not start in time" "ended=$(now_iso)"
+}
 
 cmd_start(){
-  local name="${1:-}" cwd="$PWD" win run rc st
+  local name="${1:-}" cwd="$PWD" win run rc st f i tries=50
   [ -n "$name" ] || die "usage: agent-job start NAME [--cwd DIR] -- COMMAND [ARGS...]" 2
   shift
   valid_name "$name"
@@ -160,86 +181,117 @@ cmd_start(){
   run="$(date +%s%N)-$$-$RANDOM"
   locked create_job "$name" "$run" "$cwd" "$@"; rc=$?
   [ "$rc" != 1 ] || die "job '$name' already exists ($(real_state "$name")). Forget it first: agent-job rm $name" 1
-  [ "$rc" = 0 ] || die "cannot write the job's files in $DIR" 1
+  [ "$rc" = 0 ] || die "cannot create the job's files in $DIR (is there a folder where $name.log or $name.argv should be?)" 1
   # tmux gets only values this script made: it treats an argument of exactly `;` as a command separator
   # and format-expands -c, so neither the command nor the folder goes through it. The wrapper reads them
   # from the files.
   if ! win=$(tm new-window -d -t "=$SESS:" -n "${name//./_}" -- "$SELF" _run "$DIR" "$name" "$run" 2>&1); then
     locked drop_job "$name" "$run"; die "tmux could not start the job: $win" 1
   fi
-  for _ in $(seq 1 50); do   # until the pane's wrapper has recorded the pid
-    [ "$(status_get "$(sfile "$name")" state)" = starting ] || break; sleep 0.1
+  f=$(sfile "$name")
+  if test_socket && [[ ${AGENT_JOB_TEST_ONLY_START_WAIT:-} =~ ^[0-9]{1,3}$ ]]; then tries=$AGENT_JOB_TEST_ONLY_START_WAIT; fi
+  for ((i = 0; i < tries; i++)); do   # until the wrapper has claimed the run
+    [ -z "$(status_get "$f" wrapper_pid)" ] && [ "$(status_get "$f" state)" = starting ] || break; sleep 0.1
   done
-  st=$(status_get "$(sfile "$name")" state)
-  if [ "$st" = starting ]; then
-    locked run_set "$run" "$name" state=failed "reason=the job's wrapper did not start within 5 s"
-    die "job '$name' did not start: its wrapper never ran (is the job server healthy?). Forget it: agent-job rm $name" 1
+  # Still unclaimed: fail it, under the lock. The wrapper claims under the same lock and only a record
+  # that still says `starting`, so a late wrapper cannot run a start that has been given up.
+  if [ -z "$(status_get "$f" wrapper_pid)" ] && [ "$(status_get "$f" state)" = starting ]; then
+    if locked unclaimed_fail "$name" "$run"; then
+      die "job '$name' did not start: its wrapper never ran (is the job server healthy?). It will not run later. Forget it: agent-job rm $name" 1
+    fi
   fi
-  if [ "$st" = failed ]; then die "job '$name' did not start: $(status_get "$(sfile "$name")" reason). Forget it: agent-job rm $name" 1; fi
-  log "started '$name' (pid $(status_get "$(sfile "$name")" pid)); log: $(lfile "$name")"
+  for _ in $(seq 1 50); do   # claimed: wait for the pid to be published
+    [ "$(status_get "$f" state)" = starting ] || break; sleep 0.1
+  done
+  st=$(status_get "$f" state)
+  case "$st" in
+    failed) die "job '$name' did not start: $(status_get "$f" reason). Forget it: agent-job rm $name" 1 ;;
+    stopped) die "job '$name' was stopped before it started" 1 ;;
+  esac
+  log "started '$name' (pid $(status_get "$f" pid)); log: $(lfile "$name")"
+}
+
+# Wrapper claims its run under the lock: only a record that is still `starting`, with this run id and no
+# wrapper yet. $1 name, $2 run, $3 wrapper pid, $4 wrapper start time.
+claim_run(){
+  local f; f=$(sfile "$1")
+  [ "$(status_get "$f" run)" = "$2" ] && [ "$(status_get "$f" state)" = starting ] && [ -z "$(status_get "$f" wrapper_pid)" ] || return 1
+  status_set "$f" "wrapper_pid=$3" "wrapper_start=$4"
+}
+stop_mark(){ # $1 name, $2 run: prints the grace time if a stop was requested for this run
+  local m; m=$(head -n 2 "$(xfile "$1")" 2>/dev/null | tr '\n' ' ') || return 1
+  [ "${m%% *}" = "$2" ] || return 1
+  m=${m#* }; m=${m%% *}; [[ $m =~ ^[0-9]{1,6}$ ]] || m=10
+  printf '%s\n' "$((10#$m))"
 }
 
 # The pane's process (internal). Owns one job, and its process group, from start to end, and writes its
-# record. $1 folder, $2 name, $3 run id.
+# record. $1 folder, $2 name, $3 run id. It waits by polling, never by an interruptible `wait`, so a
+# signal or a stop request can neither be missed nor change the job's recorded status.
 cmd_run(){
   DIR="$1"
-  local name="$2" run="$3" pid="" rc rc2 st f lf start_epoch ended_epoch sig stopreq=0 early=0 watch="" tailpid="" ended=0
-  local cwd grace=10 mark i argv=()
+  local name="$2" run="$3" pid="" rc st f lf start_epoch ended_epoch sig i g s gf=()
+  local cwd grace=10 argv=() acted=0 killed=0 deadline=0 tailpid="" flag=0 td
   f=$(sfile "$name"); lf=$(lfile "$name")
-  trap 'early=1' HUP INT TERM   # a signal before the job exists is acted on as soon as it does
-  [ "$(status_get "$f" run)" = "$run" ] || return 0   # removed or replaced before we began: nothing to run
+  trap 'flag=1' HUP INT TERM   # pane closed, or TERM: handled in the poll loop, as a stop with a 10 s grace
+  td=$(status_get "$f" test_delay); if test_socket && [[ $td =~ ^[0-9]{1,3}$ ]]; then sleep "$td"; fi
+  # Claim, or do nothing: a start that gave up (or a removed record) must never run its command.
+  locked claim_run "$name" "$run" "$$" "$(pid_start "$$")" || return 0
   cwd=$(status_get "$f" cwd)
-  mapfile -d '' -t argv <"$(afile "$name")" 2>/dev/null
+  if g=$(stop_mark "$name" "$run") || [ "$flag" = 1 ]; then
+    locked run_set "$run" "$name" state=stopped "reason=stopped before start" "ended=$(now_iso)"; return 0
+  fi
+  mapfile -d '' -t argv 2>/dev/null <"$(afile "$name")"
   if [ "${#argv[@]}" = 0 ] || ! cd -- "$cwd" 2>/dev/null; then
     locked run_set "$run" "$name" state=failed "reason=cannot start in '$cwd' (folder gone, or no command recorded)" "ended=$(now_iso)"
     return 0
   fi
   start_epoch=$(status_get "$f" started_epoch)
-  # The job is its own session and process group (pgid = pid), so `stop` signals the whole group and
-  # Ctrl-C or a closing pane never reaches it directly. A closing pane (HUP) or TERM is passed on as TERM.
-  on_signal(){
-    stopreq=1
-    [ "$ended" = 0 ] || return 0
-    kill -TERM -- "-$pid" 2>/dev/null
-    # A job that ignores TERM must not outlive its pane for ever.
-    [ -n "$watch" ] || { ( sleep 10; kill -KILL -- "-$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 & watch=$!; }
-  }
-  # In a non-interactive shell `setsid cmd &` runs setsid in a plain child that is not a group leader,
-  # so setsid execs directly: $! is the job's pid, and it is the group's pgid. Bash starts background
-  # children with INT and QUIT ignored, and exec keeps that; env puts them back to the default so the
-  # job (and what it starts) behaves as it would in a terminal.
+  # The job is its own session and process group (pgid = pid), so signals go to the whole group and
+  # Ctrl-C or a closing pane never reaches it directly. In a non-interactive shell `setsid cmd &` runs
+  # setsid in a plain child that is not a group leader, so setsid execs directly: $! is the job's pid and
+  # becomes the group's pgid. Bash starts background children with INT and QUIT ignored, and exec keeps
+  # that; env puts them back to the default so the job behaves as it would in a terminal.
   setsid env --default-signal=INT,QUIT -- "${argv[@]}" </dev/null >>"$lf" 2>&1 &
   pid=$!
-  trap on_signal HUP INT TERM
-  [ "$early" = 0 ] || on_signal
+  # `running` is published only once the group exists, so a signal to -pid always has a target.
+  for ((i = 0; i < 40; i++)); do
+    s=$(<"/proc/$pid/stat") 2>/dev/null || break
+    s=${s##*) }; read -ra gf <<<"$s"; [ "${gf[2]:-}" = "$pid" ] && break; sleep 0.05   # field 5 (pgrp)
+  done
   if ! locked run_set "$run" "$name" state=running "pane=${TMUX_PANE:-}" "pid=$pid" "pid_start=$(pid_start "$pid" 2>/dev/null)"; then
     kill -KILL -- "-$pid" 2>/dev/null; return 0   # the record was removed while we started: do not run unrecorded
   fi
   # What the pane shows: the log, as it grows, until the job ends.
   tail --pid="$pid" -n +1 -f "$lf" 2>/dev/null &
   tailpid=$!
-  while :; do
-    wait "$pid"; rc=$?
-    kill -0 "$pid" 2>/dev/null || break   # a trapped signal also ends `wait`; a zombie still answers
+  # Poll until the job's own process is gone. kill -0 fails as soon as bash has reaped it.
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$acted" = 0 ]; then
+      g=""; if [ "$flag" = 1 ]; then g=10; else g=$(stop_mark "$name" "$run") || g=""; fi
+      if [ -n "$g" ]; then
+        acted=1; grace=$g; deadline=$(( $(now_us) + grace * 1000000 ))
+        kill -TERM -- "-$pid" 2>/dev/null
+      fi
+    elif [ "$killed" = 0 ] && [ "$(now_us)" -ge "$deadline" ]; then
+      killed=1; kill -KILL -- "-$pid" 2>/dev/null
+    fi
+    sleep 0.5
   done
-  # Bash reaps the child in its SIGCHLD handler, so the interrupted `wait` above may have reported the
-  # signal (129...) and not the job's own status. Ask again; 127 means it was already collected.
-  wait "$pid" 2>/dev/null; rc2=$?; [ "$rc2" = 127 ] || rc=$rc2
-  ended=1; [ -z "$watch" ] || kill "$watch" 2>/dev/null
-  # A stop request counts only if it carries this run's id; it also carries stop's grace time.
-  mark=$(cat "$(xfile "$name")" 2>/dev/null | head -n 2 | tr '\n' ' ')
-  if [ "${mark%% *}" = "$run" ]; then
-    stopreq=1; i=${mark#* }; i=${i%% *}; [[ $i =~ ^[0-9]{1,6}$ ]] && grace=$((10#$i))
-  fi
-  # The job's own process has ended, but it may have left members in its group (a child that ignores
-  # TERM). We own the group until it is empty: TERM, then KILL after the grace time.
+  # The leader is gone and collected: its real status, once. (127 stays 127: nothing here interrupts wait.)
+  wait "$pid" 2>/dev/null; rc=$?
+  # We own the group until it is empty: whatever the leader left behind gets TERM, then KILL at the
+  # deadline (the stop's grace, or 10 s). Until then the record stays `running`, so nothing can reuse the name.
   if kill -0 -- "-$pid" 2>/dev/null; then
+    [ "$acted" = 1 ] || deadline=$(( $(now_us) + grace * 1000000 ))
     kill -TERM -- "-$pid" 2>/dev/null
-    for ((i = 0; i < grace * 5; i++)); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.2; done
-    kill -0 -- "-$pid" 2>/dev/null && kill -KILL -- "-$pid" 2>/dev/null
-    for ((i = 0; i < 25; i++)); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.2; done
+    for ((i = 0; i < 1000; i++)); do
+      kill -0 -- "-$pid" 2>/dev/null || break
+      if [ "$killed" = 0 ] && [ "$(now_us)" -ge "$deadline" ]; then killed=1; kill -KILL -- "-$pid" 2>/dev/null; fi
+      sleep 0.2
+    done
   fi
-  ended_epoch=$(now_epoch); st=exited; [ "$stopreq" = 1 ] && st=stopped
+  ended_epoch=$(now_epoch); st=exited; [ "$acted" = 1 ] && st=stopped
   sig=""; [ "$rc" -gt 128 ] && sig=$(kill -l $((rc - 128)) 2>/dev/null)
   locked run_set "$run" "$name" "state=$st" "exit=$rc" "signal=${sig#SIG}" "ended=$(now_iso)" "ended_epoch=$ended_epoch" "wall_seconds=$((ended_epoch - ${start_epoch:-ended_epoch}))"
   sleep 0.3; kill "$tailpid" 2>/dev/null   # let tail print the last lines
@@ -288,21 +340,15 @@ cmd_log(){
   tail -n "$n" "$(lfile "$name")"
 }
 
-# Signal the job's group only if the record still names this very run and process.
-sig_job(){ # $1 name, $2 run, $3 pid, $4 pid_start, $5 signal
-  local f; f=$(sfile "$1")
-  [ "$(status_get "$f" run)" = "$2" ] && [ "$(status_get "$f" state)" = running ] \
-    && [ "$(status_get "$f" pid)" = "$3" ] && [ "$(pid_start "$3" 2>/dev/null)" = "$4" ] || return 1
-  kill -"$5" -- "-$3" 2>/dev/null
-}
-# stop's marker: the run id and the grace time, written only if the job is still the one we looked at.
+# stop is a request: the marker (run id + grace) is read by the job's wrapper, which sends TERM, owns the
+# deadline and sends KILL. Killing this client therefore changes nothing.
 mark_stop(){ # $1 name, $2 run, $3 grace
   [ "$(status_get "$(sfile "$1")" run)" = "$2" ] || return 1
   printf '%s\n%s\n' "$2" "$3" >"$(xfile "$1").tmp" && mv -f "$(xfile "$1").tmp" "$(xfile "$1")"
 }
 
 cmd_stop(){
-  local name="${1:-}" grace=30 f pid ps run i sent=TERM
+  local name="${1:-}" grace=30 f run i st
   [ -n "$name" ] || die "usage: agent-job stop NAME [--grace SECONDS]" 2
   shift
   while [ $# -gt 0 ]; do
@@ -312,21 +358,15 @@ cmd_stop(){
     esac
   done
   need_job "$name"; f=$(sfile "$name")
-  [ "$(real_state "$name")" = running ] || die "job '$name' is not running ($(real_state "$name"))" 1
-  run=$(status_get "$f" run); pid=$(status_get "$f" pid); ps=$(status_get "$f" pid_start)
-  # The marker (a separate file: no two writers on the status file) lets the wrapper record `stopped`.
+  st=$(real_state "$name"); case "$st" in running|starting) ;; *) die "job '$name' is not running ($st)" 1 ;; esac
+  run=$(status_get "$f" run)
   locked mark_stop "$name" "$run" "$grace" || die "job '$name' changed while stopping: look again (agent-job status $name)" 1
-  sig_job "$name" "$run" "$pid" "$ps" TERM || die "job '$name' is no longer the same process: nothing sent" 1
-  for ((i = 0; i < grace * 5; i++)); do
-    kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.2
+  for ((i = 0; i < (grace + 10) * 5; i++)); do   # report the result; the wrapper does the work
+    case "$(real_state "$name")" in running|starting) sleep 0.2 ;; *) break ;; esac
   done
-  if kill -0 -- "-$pid" 2>/dev/null; then
-    sig_job "$name" "$run" "$pid" "$ps" KILL; sent="TERM, then KILL after ${grace}s"
-  fi
-  for _ in $(seq 1 100); do   # the wrapper records the result (it may clean up the group first)
-    case "$(status_get "$f" state)" in running|starting) sleep 0.1 ;; *) break ;; esac
-  done
-  log "stopped '$name' (sent $sent); state: $(real_state "$name")"
+  st=$(real_state "$name")
+  case "$st" in running|starting) die "job '$name' is still $st after ${grace}s + 10 s; the stop request stays (the wrapper will act on it)" 1 ;; esac
+  log "stopped '$name'; state: $st"
 }
 
 forget_job(){ # under the lock; refuses a job that is still alive

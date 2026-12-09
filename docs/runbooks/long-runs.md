@@ -19,7 +19,7 @@ Jobs end when the container stops or restarts. They are not meant to survive tha
 | `agent-job list` | One line per job: state, start time, exit or signal, seconds, command. |
 | `agent-job status NAME` | The job's record: state, pid, times, exit code. |
 | `agent-job log NAME [-n N] [-f]` | The last N lines (50 by default). `-f` follows until the job ends. |
-| `agent-job stop NAME [--grace SECONDS]` | Asks the job to end (TERM), then forces it (KILL) after the grace time (30 s). |
+| `agent-job stop NAME [--grace SECONDS]` | Asks the job to end. The job's wrapper sends TERM, then KILL after the grace time (30 s), and `stop` reports the result. Stopping the `stop` command does not cancel the request. |
 | `agent-job rm NAME` | Forgets a finished job (and its log). Refuses a running one. |
 
 Names are letters, digits, `.`, `_` and `-`, up to 64 characters, starting with a letter or digit. A name
@@ -40,11 +40,12 @@ Leave with `Ctrl-b` then `d`. Everything else is `agent-job list`, `status` and 
 
 | State | Meaning |
 |---|---|
-| `running` | The job is alive. |
+| `starting` | The job's wrapper has not launched it yet (a second or so). |
+| `running` | The job, or something it left in its process group, is alive. The name stays taken until the wrapper has cleaned up the whole group. |
 | `exited` | It ended by itself. `exit=` is its exit code; `signal=` is set if it was killed by one. |
 | `stopped` | It ended because of `agent-job stop` or because its window was closed. |
-| `lost` | The record says running, but the job's process is gone and nothing recorded its end: the wrapper itself vanished (the container restarted, or something sent SIGKILL to everything). If only the job server dies, the wrappers get HUP, stop their jobs and record `stopped`. Restarting the server never revives jobs. |
-| `failed` | The job never started (its folder was gone, or the wrapper did not run). `status` shows `reason=`. |
+| `lost` | The record says running, but the job's wrapper is gone and nothing recorded its end: the wrapper itself vanished (the container restarted, or something sent SIGKILL to everything). If only the job server dies, the wrappers get HUP, stop their jobs and record `stopped`. Restarting the server never revives jobs. |
+| `failed` | The job never started (its folder was gone, or the wrapper did not start within 5 s; a late wrapper then does nothing). `status` shows `reason=`. |
 
 ## Messages
 

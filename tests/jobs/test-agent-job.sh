@@ -137,6 +137,44 @@ waitfor kid state stopped 200 && ok "kid: pane killed, recorded stopped" || bad 
 [ "$(get kid signal)" = TERM ] && ok "kid: signal=TERM (the job's real status, not the wrapper's HUP)" || bad "kid signal: '$(get kid signal)'"
 [ -n "$kidpid" ] && ! kill -0 "$kidpid" 2>/dev/null && ok "kid: the TERM-ignoring child is gone" || bad "kid: child $kidpid survived"
 
+# 16b. Review round 2: the wrapper owns the whole lifecycle. A test-only delay (honoured only on a test socket)
+# holds the wrapper back, so a start gives up before it has claimed its run.
+rm -f "$T/late-ran"
+out=$(AGENT_JOB_TEST_ONLY_WRAPPER_DELAY=3 AGENT_JOB_TEST_ONLY_START_WAIT=10 J start late -- touch "$T/late-ran" 2>&1); rc=$?
+[ "$rc" = 1 ] && [ "$(get late state)" = failed ] && ok "start gives up on an unclaimed wrapper: failed" || bad "late start (rc=$rc state=$(get late state): $out)"
+sleep 3.6
+[ ! -e "$T/late-ran" ] && [ "$(get late state)" = failed ] && [ -z "$(get late exit)" ] && ok "the delayed wrapper never ran the command, state stays failed" || bad "late wrapper ran ($(get late state), file: $(ls "$T/late-ran" 2>&1))"
+
+# Stop while still `starting`: the wrapper claims, sees the request and does not launch.
+rm -f "$T/early-ran"
+( AGENT_JOB_TEST_ONLY_WRAPPER_DELAY=3 J start early2 -- touch "$T/early-ran" >/dev/null 2>&1 ) & sleep 0.6
+J stop early2 --grace 1 >/dev/null 2>&1; wait
+[ "$(get early2 state)" = stopped ] && [ ! -e "$T/early-ran" ] && [ -z "$(get early2 exit)" ] && ok "stop during starting: not launched, stopped, no exit code" || bad "stop during starting: $(get early2 state) exit='$(get early2 exit)' file: $(ls "$T/early-ran" 2>&1)"
+
+# Killing the stop client does not matter: the wrapper owns the deadline.
+J start orphan -- bash -c 'trap "" TERM; sleep 300' >/dev/null; waitfor orphan state running; sleep 0.3
+J stop orphan --grace 2 >/dev/null 2>&1 & cp=$!; sleep 0.8; kill -KILL "$cp" 2>/dev/null; wait "$cp" 2>/dev/null
+waitfor orphan state stopped 100 && [ "$(get orphan signal)" = KILL ] && ok "stop client killed: the TERM-ignoring job is still KILLed by the deadline" || bad "orphaned stop: $(get orphan state) '$(get orphan signal)'"
+
+# rm is refused while the wrapper is still cleaning up the group, even though the leader is gone.
+J start cleaner -- bash -c '(trap "" TERM; exec sleep 306) & wait' >/dev/null; waitfor cleaner state running; sleep 0.3
+J stop cleaner --grace 4 >/dev/null 2>&1 & sp=$!
+sleep 2
+out=$(J rm cleaner 2>&1); rc=$?
+[ "$rc" = 1 ] && [ "$(get cleaner state)" = running ] && ok "rm refused while the wrapper cleans up (state running, not lost)" || bad "rm during cleanup (rc=$rc state=$(get cleaner state): $out)"
+wait "$sp"; [ "$(get cleaner state)" = stopped ] && ok "cleaner: stopped after the deadline" || bad "cleaner: $(get cleaner state)"
+
+# A job whose TERM handler exits 127 keeps exit=127 (no interrupted wait to confuse with "no status").
+J start e127 -- bash -c 'trap "exit 127" TERM; sleep 300 & wait' >/dev/null; waitfor e127 state running; sleep 0.4
+tmux -L "$AGENT_JOB_SOCKET" kill-pane -t "$(get e127 pane)"
+waitfor e127 state stopped 100 && [ "$(get e127 exit)" = 127 ] && [ -z "$(get e127 signal)" ] && ok "pane close, handler exits 127: exit=127, no signal" || bad "e127: $(get e127 state) exit='$(get e127 exit)' signal='$(get e127 signal)'"
+
+# A folder where the log should be: start fails and leaves no record.
+mkdir "$AGENT_JOB_DIR/dirlog.log"
+out=$(J start dirlog -- true 2>&1); rc=$?
+[ "$rc" != 0 ] && [ ! -e "$AGENT_JOB_DIR/dirlog.status" ] && [ ! -e "$AGENT_JOB_DIR/dirlog.argv" ] && ok "log not creatable: start fails, no record" || bad "dirlog (rc=$rc: $out)"
+rmdir "$AGENT_JOB_DIR/dirlog.log"
+
 # 17. The keep-alive loop of agent-entrypoint, taken from the real file: TERM ends it at once, `sleep 30` intact.
 ep="$ROOT/images/base/agent-entrypoint.sh"; [ -r "$ep" ] || ep=/usr/local/bin/agent-entrypoint   # the repo file locally, the installed one in the image smoke
 loop=$(grep -m1 '^while :; do sleep 30;' "$ep")
