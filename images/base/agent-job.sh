@@ -164,8 +164,10 @@ cmd_run(){
   }
   trap on_signal HUP INT TERM
   # In a non-interactive shell `setsid cmd &` runs setsid in a plain child that is not a group leader,
-  # so setsid execs directly: $! is the job's pid, and it is the group's pgid.
-  setsid "$@" </dev/null >>"$lf" 2>&1 &
+  # so setsid execs directly: $! is the job's pid, and it is the group's pgid. Bash starts background
+  # children with INT and QUIT ignored, and exec keeps that; env puts them back to the default so the
+  # job (and what it starts) behaves as it would in a terminal.
+  setsid env --default-signal=INT,QUIT -- "$@" </dev/null >>"$lf" 2>&1 &
   pid=$!
   start_epoch=$(status_get "$f" started_epoch)
   status_set "$f" state=running "pane=${TMUX_PANE:-}" "pid=$pid" "pid_start=$(pid_start "$pid" 2>/dev/null)"

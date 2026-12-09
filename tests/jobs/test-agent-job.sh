@@ -68,6 +68,9 @@ out=$(J rm long 2>&1); rc=$?
 # 7. stop with TERM. The job is its own process group leader (pgid = pid).
 lpid=$(get long pid)
 [ -n "$lpid" ] && [ "$(pgid_of "$lpid")" = "$lpid" ] && ok "job pgid == pid" || bad "job pgid (pid '$lpid')"
+# Bash ignores INT and QUIT in background children; the job must get them back (SigIgn bits 2 and 3 clear).
+ign=$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$lpid/status" 2>/dev/null)
+[ -n "$ign" ] && (( (16#$ign & 0x6) == 0 )) && ok "job: INT and QUIT not ignored" || bad "job SigIgn '$ign'"
 J stop long --grace 2 >/dev/null
 [ "$(get long state)" = stopped ] && [ "$(get long signal)" = TERM ] && ok "stop: stopped, signal=TERM" || bad "stop: $(get long state) $(get long signal)"
 kill -0 "$lpid" 2>/dev/null && bad "stopped job still alive" || ok "stopped job is gone"
