@@ -113,3 +113,25 @@ without being asked.
 - Never open a pull request on a repository the owner does not own.
 - Never delete a branch whose pull request is not merged without asking the owner. Decide by the
   pull request's state, not by `git branch --merged`.
+
+## Long runs
+
+The app that hosts your session kills every process you started about two minutes after your turn
+ends: `nohup`, `setsid`, `&` and background tool commands included. Anything that may still be
+running when your turn ends (a simulation, a model fit, a long download) goes through `agent-job`.
+
+- Start it: `agent-job start <name> -- <command> [args...]`, for example
+  `agent-job start fire-run1 --cwd /workspace/<repo> -- Rscript global.R`. Names: letters, digits,
+  `.`, `_`, `-`.
+- Check it in a later turn: `agent-job list`, `agent-job status <name>`, `agent-job log <name> -n 50`.
+  Never wait in a loop (`sleep`, `log -f`, polling) within a turn.
+- Stop it with `agent-job stop <name>`. Never stop anything with `pkill -f` or `killall`: the pattern
+  can match your own shell.
+- A job does not see variables you exported in your shell. Pass them on the command line:
+  `agent-job start x -- env VAR=1 Rscript run.R`.
+- Its output goes to a log in `.agent-jobs/` that grows without limit, so write large output to files,
+  not to the console.
+- Tell the owner the job's name when you start one. Leave finished records; remove one with
+  `agent-job rm <name>` only when the owner no longer needs it.
+- If `agent-job` says the job server is not running, or `agent-job` is not installed, tell the owner.
+  Do not start a server yourself and do not try another way to keep a process alive.
