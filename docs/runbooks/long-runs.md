@@ -27,13 +27,28 @@ can be used once until it is removed. Jobs and logs live in `/workspace/.agent-j
 
 ## What you do
 
-To watch the jobs, read-only (no keystroke reaches a job):
+From the host, use `agent-up jobs`. It runs `agent-job` in the container for you. Only these five commands work:
 
 ```bash
-docker exec -it -u agent <container> agent-job attach [NAME]
+agent-up jobs <project>                        # the list of jobs (same as: list)
+agent-up jobs <project> status <name>          # one job's record
+agent-up jobs <project> log <name> [-n 100]    # the last lines of its log
+agent-up jobs <project> log <name> -f          # follow the log; needs a terminal; Ctrl-c leaves
+agent-up jobs <project> attach [<name>]        # read-only tmux view; needs a terminal
+agent-up jobs <project> stop <name> [--grace 60]
 ```
 
-Leave with `Ctrl-b` then `d`. Everything else is `agent-job list`, `status` and `log` in a T3 terminal.
+`attach` is read-only (no keystroke reaches a job). Leave with `Ctrl-b` then `d`.
+
+If you see "this container's image has no agent-job yet", run `agent-up update <project>`.
+
+Other ways to look, with no `agent-up`:
+
+- Follow a log from the host: `tail -f ~/containers/<project>/.agent-jobs/<name>.log`
+- Open the project folder in VS Code (WSL extension): `code ~/containers/<project>`, then open the log in `.agent-jobs`.
+- For the research container, the folder is `.agent-jobs` in the research folder (`~/agent-research`).
+
+The agent can also run `agent-job list`, `status` and `log` in a T3 terminal.
 
 ## States
 
