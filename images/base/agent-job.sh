@@ -16,7 +16,7 @@ set -uo pipefail
 log(){ printf '[agent-job] %s\n' "$*"; }
 die(){ log "$1" >&2; exit "${2:-1}"; }
 SOCK="${AGENT_JOB_SOCKET:-jobs}"           # tmux socket name (AGENT_JOB_SOCKET: tests only)
-SESS=jobs
+SESS="jobs"
 # Records must live in a persistent mount: /workspace in builders, T3_PROJECT_DIR (set only in research) there.
 DIR="${AGENT_JOB_DIR:-${T3_PROJECT_DIR:-/workspace}/.agent-jobs}"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"  # the pane runs this same file again, so tests work from the repo
@@ -42,12 +42,12 @@ mono(){ local u; read -r u _ </proc/uptime; u=${u/./}; printf '%s\n' "$((10#$u))
 
 # Is a member of process group $1 alive? A zombie (state Z, waiting to be reaped) does not count.
 group_live(){
-  local d st f
+  local d st fld
   kill -0 -- "-$1" 2>/dev/null || return 1
   for d in /proc/[0-9]*/stat; do
     st=$(<"$d") 2>/dev/null || continue
-    read -ra f <<<"${st##*) }"
-    [ "${f[2]:-}" = "$1" ] && [ "${f[0]:-}" != Z ] && return 0
+    read -ra fld <<<"${st##*) }"
+    [ "${fld[2]:-}" = "$1" ] && [ "${fld[0]:-}" != Z ] && return 0
   done
   return 1
 }
