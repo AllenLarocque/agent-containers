@@ -12,7 +12,7 @@ bad(){ echo "FAIL: $*"; [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=agen
 is(){ local d="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
 
 export AGENT_JOB_SOCKET="test-$$"
-T="$(mktemp -d)"; export AGENT_JOB_DIR="$T/jobs"
+T="$(mktemp -d)"; export AGENT_JOB_DIR="$T/jobs"; mkdir "$T/tmp"   # $T/tmp: the jobs' launch gates (TMPDIR of the server)
 cleanup(){ tmux -L "$AGENT_JOB_SOCKET" kill-server 2>/dev/null; rm -f "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$AGENT_JOB_SOCKET"; rm -rf "${T:?}"; }   # only the server this run started; tmux can leave its socket file
 trap cleanup EXIT
 J(){ "$JOB" "$@"; }
@@ -28,7 +28,7 @@ out=$(J start early -- sleep 1 2>&1); rc=$?
 tmux -L "$AGENT_JOB_SOCKET" has-session 2>/dev/null && bad "start created a server" || ok "start did not create a server"
 
 # 2. server starts one; the second call is silent and exit 0. JOBVAR_SRV is for case 9.
-out=$(JOBVAR_SRV=srv J server 2>&1); rc=$?
+out=$(TMPDIR="$T/tmp" JOBVAR_SRV=srv J server 2>&1); rc=$?
 [ "$rc" = 0 ] && grep -q 'job server started' <<<"$out" && ok "server starts" || bad "server start (rc=$rc: $out)"
 out=$(J server 2>&1); rc=$?
 [ "$rc" = 0 ] && [ -z "$out" ] && ok "second server call: silent, exit 0" || bad "second server call (rc=$rc: $out)"
@@ -39,7 +39,7 @@ tmux -L "$AGENT_JOB_SOCKET" kill-server
 out=$(env -u AGENT_JOB_TEST_ONLY_ANY_PARENT bash -c 'exec -a t3 bash -c "\"\$0\" server; echo rc=\$?" "$1" serve' t3 "$JOB" 2>&1)
 { grep -q 'rc=3' <<<"$out" && grep -q 'refusing' <<<"$out"; } && ok "server refuses below t3 serve" || bad "server below t3 serve ($out)"
 tmux -L "$AGENT_JOB_SOCKET" has-session 2>/dev/null && bad "refused server was started anyway" || ok "refusal started nothing"
-JOBVAR_SRV=srv J server >/dev/null 2>&1; is "server back up for the next cases" tmux -L "$AGENT_JOB_SOCKET" has-session -t =jobs
+TMPDIR="$T/tmp" JOBVAR_SRV=srv J server >/dev/null 2>&1; is "server back up for the next cases" tmux -L "$AGENT_JOB_SOCKET" has-session -t =jobs
 
 # 4. Bad names.
 n65=$(printf 'a%.0s' $(seq 1 65))
@@ -223,6 +223,39 @@ mkdir "$T/proj"
 env -u AGENT_JOB_DIR T3_PROJECT_DIR="$T/proj" "$JOB" start dflt -- true >/dev/null 2>&1
 [ -f "$T/proj/.agent-jobs/dflt.status" ] && ok "default folder is \$T3_PROJECT_DIR/.agent-jobs" || bad "default job folder"
 J list | grep '^cwdjob ' | grep -q " $(stat -c %s "$AGENT_JOB_DIR/cwdjob.log") " && ok "list shows the log size" || bad "list log size"
+
+# 16d. Review round 4.
+gate_pids(){ local f c; for f in /proc/[0-9]*/cmdline; do c=$(tr '\0' ' ' <"$f" 2>/dev/null) || continue; case "$c" in *"$T/tmp/agent-job."*) f=${f#/proc/}; echo "${f%%/*}" ;; esac; done; }
+# A stop between "the group exists" and "go": the whole group (only the gate) is killed, the command never starts.
+rm -f "$T/gate-ran"
+( AGENT_JOB_TEST_ONLY_GO_DELAY=3 J start gate -- bash -c 'touch "$1"; sleep 302 &' _ "$T/gate-ran" >/dev/null 2>&1 ) & sleep 1
+J stop gate --grace 5 >/dev/null 2>&1; wait; sleep 0.3
+[ "$(get gate state)" = stopped ] && [ ! -e "$T/gate-ran" ] && [ -z "$(get gate exit)" ] && [ -z "$(gate_pids)" ] && [ -z "$(ls -A "$T/tmp")" ] \
+  && ok "stop between group and go: nothing ran, gate killed, gate folder removed" || bad "gate stop: $(get gate state) exit='$(get gate exit)' gates='$(gate_pids)' tmp='$(ls "$T/tmp")' ran: $(ls "$T/gate-ran" 2>&1)"
+
+# Two stops, the second longer: the first (shorter) deadline stands, even when the wrapper reads late (paused).
+touch "$T/pause"
+AGENT_JOB_TEST_ONLY_PAUSE_FILE="$T/pause" J start dl -- bash -c 'trap "" TERM; sleep 303' >/dev/null; waitfor dl state running; sleep 0.3
+J stop dl --grace 1 >/dev/null 2>&1 & p1=$!; sleep 0.4
+J stop dl --grace 8 >/dev/null 2>&1 & p2=$!; sleep 1.8
+s=$(date +%s%N); rm -f "$T/pause"   # the wrapper resumes
+waitfor dl state stopped 80; e=$(( ($(date +%s%N) - s) / 1000000 ))
+wait "$p1" "$p2" 2>/dev/null
+[ "$(get dl state)" = stopped ] && [ "$e" -lt 3500 ] && ok "a later, longer stop does not undo the earlier deadline (stopped ${e} ms after resume)" || bad "two stops: $(get dl state) ${e} ms"
+
+# start's verdict. (a) claimed but not yet launched: pending, exit 0; the job then runs.
+rm -f "$T/pend-ran"
+out=$(AGENT_JOB_TEST_ONLY_GO_DELAY=3 AGENT_JOB_TEST_ONLY_START_WAIT=10 J start pend -- touch "$T/pend-ran" 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q 'claimed, not yet running' <<<"$out" && ok "start: claimed, not yet running is exit 0 with that message" || bad "pending (rc=$rc: $out)"
+waitfor pend state exited 80 && [ -e "$T/pend-ran" ] && ok "the pending job then ran" || bad "pending job: $(get pend state)"
+# (b) the wrapper dies after claiming: lost, exit 1.
+out=$( (AGENT_JOB_TEST_ONLY_GO_DELAY=30 AGENT_JOB_TEST_ONLY_START_WAIT=15 J start wk -- true 2>&1; echo "rc=$?") & sleep 0.7; kill -KILL "$(get wk wrapper_pid)"; wait )
+grep -q 'rc=1' <<<"$out" && grep -q 'lost' <<<"$out" && ok "start: wrapper killed after claiming: exit 1, lost" || bad "wrapper killed ($out)"
+for gp in $(gate_pids); do kill -KILL "$gp" 2>/dev/null; done
+# (c) the record is deleted during the launch: exit 1, and the command never runs.
+rm -f "$T/gd-ran"
+out=$( (AGENT_JOB_TEST_ONLY_GO_DELAY=3 J start gdel -- touch "$T/gd-ran" 2>&1; echo "rc=$?") & sleep 1; rm -f "$AGENT_JOB_DIR"/gdel.*; wait ); sleep 3
+grep -q 'rc=1' <<<"$out" && [ ! -e "$T/gd-ran" ] && [ -z "$(gate_pids)" ] && ok "start: record deleted during launch: exit 1, never ran" || bad "record deleted ($out) ran: $(ls "$T/gd-ran" 2>&1) gates: $(gate_pids)"
 
 # 17. The keep-alive loop of agent-entrypoint, taken from the real file: TERM ends it at once, `sleep 30` intact.
 ep="$ROOT/images/base/agent-entrypoint.sh"; [ -r "$ep" ] || ep=/usr/local/bin/agent-entrypoint   # the repo file locally, the installed one in the image smoke
