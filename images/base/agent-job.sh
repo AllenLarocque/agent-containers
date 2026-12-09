@@ -303,7 +303,7 @@ cmd_run(){
   # 300 s if the wrapper vanished (a killed wrapper must not leak a process for ever).
   gd=$(mktemp -d "${TMPDIR:-/tmp}/agent-job.XXXXXX") && chmod 700 "$gd" && fifo="$gd/go" && mkfifo "$fifo" || {
     end_gate; locked run_set "$run" "$name" state=failed "reason=cannot make the launch gate in ${TMPDIR:-/tmp}" "ended=$(now_iso)"; return 0; }
-  gate='exec 3<>"$0"; IFS= read -r -t 300 ok <&3 && [ "$ok" = go ] && exec env --default-signal=INT,QUIT -- "$@"; exit 125'
+  gate='exec 3<>"$0"; IFS= read -r -t 300 ok <&3 && [ "$ok" = go ] && exec env --default-signal=INT,QUIT -- "$@" 3<&-; exit 125'
   sd=""; if test_socket; then sd=$(dec "$(status_get "$f" test_setsid_delay)") || sd=""; fi
   if [ -n "$sd" ]; then   # test-only: hold the child back, as a slow machine would, before it becomes a group leader
     ( sleep "$sd"; exec setsid bash -c "$gate" "$fifo" "${argv[@]}" ) </dev/null >>"$lf" 2>&1 &
