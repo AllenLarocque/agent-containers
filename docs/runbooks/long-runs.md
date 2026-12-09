@@ -46,7 +46,7 @@ Other ways to look, with no `agent-up`:
 
 - Follow a log from the host: `tail -f ~/containers/<project>/.agent-jobs/<name>.log`
 - Open the project folder in VS Code (WSL extension): `code ~/containers/<project>`, then open the log in `.agent-jobs`.
-- For the research container, the folder is `.agent-jobs` in the research folder (`~/agent-research`).
+- For the research container, the folder is `_general/.agent-jobs` inside its research folder (`RESEARCH_DIR` in `~/.config/agent-containers/research/project.conf`).
 
 The agent can also run `agent-job list`, `status` and `log` in a T3 terminal.
 
