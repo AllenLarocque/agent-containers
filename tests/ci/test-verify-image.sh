@@ -72,6 +72,22 @@ attest "$N $DH $X 77 1"; run; expect "not on main" 12 "was NOT built by publish 
 attest "$N $DH $C3 70 1"; run; expect "not the newest build" 15 "points at an older build" "run publish on main"
 attest "$N $DH $C3 77 1"; latest "77 2"; run; expect "newest run, older attempt" 15 "points at an older build"; latest "77 1"
 
+# the newest successful run is picked from the plain run list (GitHub's status=success filter lagged by over an hour on 2026-12-09)
+r(){ printf '{"id":%s,"run_attempt":%s,"status":"%s","conclusion":%s}' "$1" "$2" "$3" "$4"; }
+runs(){ local IFS=,; echo "{\"workflow_runs\":[$*]}" > "$T/latest"; }
+attest "$N $DH $C3 77 1"
+runs "$(r 80 1 in_progress null)" "$(r 79 1 completed '"failure"')" "$(r 78 1 completed '"cancelled"')" "$(r 77 1 completed '"success"')" "$(r 70 1 completed '"success"')"
+run; check "pass: newest successful run is found past running, failed and cancelled runs" test "$rc" = 0 -a "$out" = "$D"
+check "  ...without the API's status filter" bash -c '! grep -q "status=success" "$1" && grep -q "publish.yml/runs .*-f branch=main .*-f per_page=100" "$1"' _ "$T/log"
+runs "$(r 81 1 completed '"success"')" "$(r 77 1 completed '"success"')"
+run; expect "a newer successful run than the attested one" 15 "points at an older build"
+runs "$(r 77 2 in_progress null)" "$(r 70 1 completed '"success"')"
+run; expect "a run being re-tried does not count; the older successful run is newest" 15 "points at an older build"
+runs "$(r 80 1 completed '"failure"')" "$(r 79 1 queued null)"
+run; expect "no successful run in the list" 11 "found no successful publish run on main" "Nothing was changed" "$RUNS" "!NOT built"
+runs; run; expect "empty run list" 11 "found no successful publish run on main"
+latest "77 1"
+
 attest "$NB $DH $C3 77 1"; run; expect "another image" 13 "points at a different image"
 attest "$N $E $C3 77 1"; run; expect "subject digest differs" 13 "points at a different image"
 

@@ -8,7 +8,10 @@
 #       $GH_ATTEST lines: <img> <digest> <subject-name> <subject-sha256-hex> <source-sha> <run-id> <attempt>
 #       and appends " <san> <ref>" (the certificate's subjectAlternativeName and sourceRepositoryRef), defaulting to the correct publish.yml@refs/heads/main values; override with $GH_ATTEST_SAN / $GH_ATTEST_REF.
 #       $GH_ATTEST_DOWN=<text>: only this call fails (exit 1, <text> on stderr).
-#   gh api ... status=success ...      print the contents of $GH_LATEST_RUN ("<run-id> <attempt>"); exit 1 if $GH_DOWN.
+#   gh api .../publish.yml/runs (no status=) ... --jq EXPR   run the real jq EXPR on a runs list built from $GH_LATEST_RUN; exit 1 if $GH_DOWN.
+#       $GH_LATEST_RUN holds either "<run-id> <attempt>" (one completed, successful run) or a JSON {"workflow_runs":[...]} list as the
+#       API returns it (newest first; each run with id, run_attempt, status, conclusion). A missing or empty file is an empty list.
+#   gh api ... status=success ...      refused: the API's status filter lags, verify-image must not use it.
 #   gh api ... status=in_progress|queued ...   print $GH_RUNNING (a count) if set, else 0; exit 1 if $GH_DOWN.
 [ -z "${GH_LOG:-}" ] || echo "$*" >> "$GH_LOG"
 case "${1:-} ${2:-}" in
@@ -36,8 +39,16 @@ case "${1:-} ${2:-}" in
   "api "*)
     [ -z "${GH_DOWN:-}" ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
     case " $* " in
-      *" status=success "*) cat "${GH_LATEST_RUN:-/dev/null}" ;;
+      *" status=success "*) echo "stub gh: status=success lags on GitHub; filter the run list instead: $*" >&2; exit 1 ;;
       *" status=in_progress "*|*" status=queued "*) echo "${GH_RUNNING:-0}" ;;
+      *"/publish.yml/runs "*"-f branch=main "*)
+        expr=""; prev=""; for a in "$@"; do [ "$prev" != "--jq" ] || expr=$a; prev=$a; done
+        [ -n "$expr" ] || { echo "stub gh: runs list without --jq: $*" >&2; exit 1; }
+        src=$(cat "${GH_LATEST_RUN:-/dev/null}" 2>/dev/null)
+        if [[ $src =~ ^\ *([0-9]+)\ +([0-9]+)\ *$ ]]; then
+          src="{\"workflow_runs\":[{\"id\":${BASH_REMATCH[1]},\"run_attempt\":${BASH_REMATCH[2]},\"status\":\"completed\",\"conclusion\":\"success\"}]}"
+        elif [ -z "$src" ]; then src='{"workflow_runs":[]}'; fi
+        printf '%s' "$src" | jq -r "$expr" ;;
       *) echo "stub gh: unexpected api call: $*" >&2; exit 1 ;;
     esac ;;
   *) echo "stub gh: unexpected call: $*" >&2; exit 1 ;;

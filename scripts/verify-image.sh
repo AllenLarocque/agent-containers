@@ -49,10 +49,14 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 digest=$("$here/registry-digest.sh" "$img" 2>/dev/null) && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] \
   || die 11 "could not reach the registry (ghcr.io); try again, nothing was changed"
 
-# 5. the newest successful publish run on main
-latest=$(gh api -X GET "repos/$REPO/actions/workflows/publish.yml/runs" -f branch=main -f status=success -f per_page=1 \
-  --jq '.workflow_runs[0] | "\(.id) \(.run_attempt)"' 2>/dev/null) && [ -n "$latest" ] && [ "$latest" != "null null" ] \
+# 5. the newest successful publish run on main. Filtered here, not with the API's status=success: GitHub's status-filtered list
+#    can lag the real run state for over an hour (seen 2026-12-09), which made a correct new 'latest' look like an older build (code 15).
+#    The list is newest first; a run counts only once it has completed and succeeded (a run being re-tried is not completed).
+latest=$(gh api -X GET "repos/$REPO/actions/workflows/publish.yml/runs" -f branch=main -f per_page=100 \
+  --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")][0] | "\(.id) \(.run_attempt)"' 2>/dev/null) \
   || die 11 "could not reach GitHub to find the newest publish run; try again, nothing was changed"
+[[ $latest =~ ^[0-9]+\ [0-9]+$ ]] \
+  || die 11 "found no successful publish run on main among the newest 100; see $RUNS, then try again. Nothing was changed"
 
 # 6. the attestations for exactly this digest
 errf=$(mktemp); tmpm=""; trap 'rm -f "$errf"; [ -z "$tmpm" ] || rm -f "$tmpm"' EXIT
