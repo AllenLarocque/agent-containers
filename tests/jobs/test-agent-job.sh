@@ -140,7 +140,7 @@ waitfor kid state stopped 200 && ok "kid: pane killed, recorded stopped" || bad 
 # 16b. Review round 2: the wrapper owns the whole lifecycle. A test-only delay (honoured only on a test socket)
 # holds the wrapper back, so a start gives up before it has claimed its run.
 rm -f "$T/late-ran"
-out=$(AGENT_JOB_TEST_ONLY_WRAPPER_DELAY=3 AGENT_JOB_TEST_ONLY_START_WAIT=10 J start late -- touch "$T/late-ran" 2>&1); rc=$?
+out=$(AGENT_JOB_TEST_ONLY_WRAPPER_DELAY=3 AGENT_JOB_TEST_ONLY_START_WAIT=08 J start late -- touch "$T/late-ran" 2>&1); rc=$?
 [ "$rc" = 1 ] && [ "$(get late state)" = failed ] && ok "start gives up on an unclaimed wrapper: failed" || bad "late start (rc=$rc state=$(get late state): $out)"
 sleep 3.6
 [ ! -e "$T/late-ran" ] && [ "$(get late state)" = failed ] && [ -z "$(get late exit)" ] && ok "the delayed wrapper never ran the command, state stays failed" || bad "late wrapper ran ($(get late state), file: $(ls "$T/late-ran" 2>&1))"
@@ -174,6 +174,55 @@ mkdir "$AGENT_JOB_DIR/dirlog.log"
 out=$(J start dirlog -- true 2>&1); rc=$?
 [ "$rc" != 0 ] && [ ! -e "$AGENT_JOB_DIR/dirlog.status" ] && [ ! -e "$AGENT_JOB_DIR/dirlog.argv" ] && ok "log not creatable: start fails, no record" || bad "dirlog (rc=$rc: $out)"
 rmdir "$AGENT_JOB_DIR/dirlog.log"
+
+# 16c. Review round 3.
+# setsid delayed (test-only), then stop --grace 0: the group does not exist yet, so the not-yet-exec'ed child is
+# killed and the command never runs.
+rm -f "$T/sd-ran"
+( AGENT_JOB_TEST_ONLY_SETSID_DELAY=3 J start sd -- touch "$T/sd-ran" >/dev/null 2>&1 ) & sleep 1
+J stop sd --grace 0 >/dev/null 2>&1; wait; sleep 3.2
+[ "$(get sd state)" = stopped ] && [ ! -e "$T/sd-ran" ] && [ -z "$(get sd exit)" ] && ok "stop before the group exists: command never ran, stopped, no exit code" || bad "setsid delay + stop: $(get sd state) exit='$(get sd exit)' ran: $(ls "$T/sd-ran" 2>&1)"
+
+# A stop issued while the wrapper is only cleaning up a TERM-ignoring worker (the leader is gone) is honoured at once.
+J start worker -- bash -c '(trap "" TERM; exec sleep 307) & echo child=$!; wait' >/dev/null; waitfor worker state running
+for _ in $(seq 1 30); do grep -q '^child=' "$AGENT_JOB_DIR/worker.log" && break; sleep 0.1; done
+wpid=$(sed -n 's/^child=//p' "$AGENT_JOB_DIR/worker.log")
+J stop worker --grace 60 >/dev/null 2>&1 & sp=$!
+sleep 2
+kill -0 "$wpid" 2>/dev/null && [ "$(get worker state)" = running ] && ok "worker-only cleanup: still running before the second stop" || bad "worker cleanup precondition ($(get worker state))"
+s=$(date +%s%N); J stop worker --grace 0 >/dev/null 2>&1; e=$(( ($(date +%s%N) - s) / 1000000 ))
+wait "$sp" 2>/dev/null
+[ "$e" -lt 5000 ] && ! kill -0 "$wpid" 2>/dev/null && [ "$(get worker state)" = stopped ] && ok "a stop during worker-only cleanup shortens the deadline (${e} ms)" || bad "worker stop: ${e} ms, state $(get worker state)"
+
+# Things that are not plain files where the job's files go: refused, quickly, with no record left.
+mkfifo "$AGENT_JOB_DIR/fifo.log"
+out=$(timeout 8 "$JOB" start fifo -- true 2>&1); rc=$?
+[ "$rc" != 0 ] && [ "$rc" != 124 ] && [ ! -e "$AGENT_JOB_DIR/fifo.status" ] && ok "FIFO at NAME.log: refused without blocking" || bad "fifo log (rc=$rc: $out)"
+rm -f "$AGENT_JOB_DIR/fifo.log"
+for ext in stop argv; do
+  mkdir "$AGENT_JOB_DIR/dirx.$ext"
+  out=$(timeout 8 "$JOB" start dirx -- true 2>&1); rc=$?
+  [ "$rc" != 0 ] && [ "$rc" != 124 ] && [ ! -e "$AGENT_JOB_DIR/dirx.status" ] && [ -z "$(ls -A "$AGENT_JOB_DIR/dirx.$ext")" ] && ok "folder at NAME.$ext: refused, nothing moved into it" || bad "dir at .$ext (rc=$rc: $out)"
+  rmdir "$AGENT_JOB_DIR/dirx.$ext" 2>/dev/null; rm -f "$AGENT_JOB_DIR"/dirx.*
+done
+
+# The record is deleted (a `git clean`): the job must not keep running unrecorded.
+J start vanish -- sleep 300 >/dev/null; waitfor vanish state running; vp=$(get vanish pid)
+rm -f "$AGENT_JOB_DIR"/vanish.*
+for _ in $(seq 1 100); do kill -0 "$vp" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$vp" 2>/dev/null && bad "job kept running after its record was deleted" || ok "record deleted: the job was stopped"
+
+# Liveness is the wrapper's identity plus the boot id.
+s=$(<"/proc/$$/stat"); set -- ${s##*) }; ws=${20}; bid=$(cat /proc/sys/kernel/random/boot_id)
+printf 'state=running\nrun=r\nwrapper_pid=%s\nwrapper_start=%s\nboot_id=%s\ncommand=x\n' "$$" "$ws" "$bid" >"$AGENT_JOB_DIR/live.status"
+printf 'state=running\nrun=r\nwrapper_pid=%s\nwrapper_start=%s\nboot_id=other-boot\ncommand=x\n' "$$" "$ws" >"$AGENT_JOB_DIR/reboot.status"
+[ "$(get live state)" = running ] && [ "$(get reboot state)" = lost ] && ok "live wrapper: running; boot id from another boot: lost" || bad "boot id: live=$(get live state) reboot=$(get reboot state)"
+
+# Folder default, and the log size in `list`.
+mkdir "$T/proj"
+env -u AGENT_JOB_DIR T3_PROJECT_DIR="$T/proj" "$JOB" start dflt -- true >/dev/null 2>&1
+[ -f "$T/proj/.agent-jobs/dflt.status" ] && ok "default folder is \$T3_PROJECT_DIR/.agent-jobs" || bad "default job folder"
+J list | grep '^cwdjob ' | grep -q " $(stat -c %s "$AGENT_JOB_DIR/cwdjob.log") " && ok "list shows the log size" || bad "list log size"
 
 # 17. The keep-alive loop of agent-entrypoint, taken from the real file: TERM ends it at once, `sleep 30` intact.
 ep="$ROOT/images/base/agent-entrypoint.sh"; [ -r "$ep" ] || ep=/usr/local/bin/agent-entrypoint   # the repo file locally, the installed one in the image smoke

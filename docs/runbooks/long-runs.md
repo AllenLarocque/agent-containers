@@ -23,8 +23,7 @@ Jobs end when the container stops or restarts. They are not meant to survive tha
 | `agent-job rm NAME` | Forgets a finished job (and its log). Refuses a running one. |
 
 Names are letters, digits, `.`, `_` and `-`, up to 64 characters, starting with a letter or digit. A name
-can be used once until it is removed. Jobs and logs live in `/workspace/.agent-jobs` (it ignores itself
-in git). Each job gets the container's environment, not the environment of the session that started it.
+can be used once until it is removed. Jobs and logs live in `/workspace/.agent-jobs` (in research containers: `.agent-jobs` in the research folder, so it survives `agent-up up`; it ignores itself in git). Each job gets the container's environment, not the environment of the session that started it.
 
 ## What you do
 
@@ -66,3 +65,16 @@ Leave with `Ctrl-b` then `d`. Everything else is `agent-job list`, `status` and 
 - The server is the first thing the container starts. If you ever see jobs disappear after an idle
   period, run `agent-job list`: `lost` with no restart in between means the server was killed; tell the
   agent so it can look at T3's log.
+
+## More limits
+
+- Logs grow without limit. A chatty job that runs 20 hours can fill the disk. Make big output go to files,
+  not to stdout; check sizes with `agent-job list` (the log size column).
+- The records are the jobs' only index. If the jobs folder is deleted (for example by `git clean -fdx`), the
+  wrapper notices within a second or two and stops the job, rather than leave it running unseen.
+- A `lost` job and its log stay until you remove them with `agent-job rm NAME`.
+- Jobs do not see variables that were exported in the agent's own session; they get the container's
+  environment. Pass what a job needs on its command line: `agent-job start x -- env VAR=1 Rscript run.R`.
+- To check for `lost` jobs after a restart or an odd silence, ask the agent to run `agent-job list`.
+- If a job's process cannot be killed even 30 s after KILL (it is stuck in the kernel), the record is written
+  with `leftover=yes` and `status` says so. Look for the process with `ps`.
