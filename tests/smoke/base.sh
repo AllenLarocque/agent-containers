@@ -29,6 +29,7 @@ check "tmux"                           tmux -V
 check "agent-job: server, jobs, stop, refusals (tests/jobs)" bash "$(dirname "$0")/../jobs/test-agent-job.sh"
 check "exiftool"                       exiftool -ver
 check "gdb"                            gdb --version
+check "Claude Code background-command pressure reap off" bash -c '[ "${CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP:-}" = 1 ]'
 check "gdb: debuginfod off by default" bash -c 'gdb -batch -ex "show debuginfod enabled" 2>&1 | grep -qi "\"off\""'
 check "gh"                             gh --version
 check "uv 0.12.19"                     bash -c 'uv --version | grep -qE "^uv 0\.12\.19( |$)"'

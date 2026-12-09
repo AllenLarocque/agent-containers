@@ -202,6 +202,10 @@ ENV CLAUDE_CONFIG_DIR=/home/agent/.claude CODEX_HOME=/home/agent/.codex
 # The pinned version is the only version: upgrades go through the lockfile and a rebuild.
 # (Codex: check_for_update_on_startup = false, written by configure-codex-config.js.)
 ENV DISABLE_AUTOUPDATER=1
+# Claude Code stops the agent's background tool commands when /proc/meminfo looks critically low while
+# the session is idle. On WSL that figure counts every container, so busy neighbours trigger it. It reads
+# this only from the environment it is launched with (here: the image, through `t3 serve`).
+ENV CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1
 # T3 Code product telemetry off (its PostHog host is not allowlisted either).
 ENV T3CODE_TELEMETRY_ENABLED=false
 # RStudio Server: the update check is desktop-only in its source; set anyway.
