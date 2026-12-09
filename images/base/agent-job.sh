@@ -303,12 +303,14 @@ cmd_run(){
   # 300 s if the wrapper vanished (a killed wrapper must not leak a process for ever).
   gd=$(mktemp -d "${TMPDIR:-/tmp}/agent-job.XXXXXX") && chmod 700 "$gd" && fifo="$gd/go" && mkfifo "$fifo" || {
     end_gate; locked run_set "$run" "$name" state=failed "reason=cannot make the launch gate in ${TMPDIR:-/tmp}" "ended=$(now_iso)"; return 0; }
+  # bash -p: the gate must not read BASH_ENV (a startup file could run or end things before the command);
+  # the variable itself still reaches the command.
   gate='exec 3<>"$0"; IFS= read -r -t 300 ok <&3 && [ "$ok" = go ] && exec env --default-signal=INT,QUIT -- "$@" 3<&-; exit 125'
   sd=""; if test_socket; then sd=$(dec "$(status_get "$f" test_setsid_delay)") || sd=""; fi
   if [ -n "$sd" ]; then   # test-only: hold the child back, as a slow machine would, before it becomes a group leader
-    ( sleep "$sd"; exec setsid bash -c "$gate" "$fifo" "${argv[@]}" ) </dev/null >>"$lf" 2>&1 &
+    ( sleep "$sd"; exec setsid bash -p -c "$gate" "$fifo" "${argv[@]}" ) </dev/null >>"$lf" 2>&1 &
   else
-    setsid bash -c "$gate" "$fifo" "${argv[@]}" </dev/null >>"$lf" 2>&1 &
+    setsid bash -p -c "$gate" "$fifo" "${argv[@]}" </dev/null >>"$lf" 2>&1 &
   fi
   pid=$!
   # Until pgid == pid the child is still our own plain process (about to exec setsid): a stop just kills it.
