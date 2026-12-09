@@ -30,6 +30,7 @@ Host: Linux or WSL2 (GNU coreutils).
 | `bin/agent-up shell <project>` | `zsh` in the container as `agent` |
 | `bin/agent-up pair <project>` | prints a one-time T3 Code pairing link (`http://localhost:<T3_PORT>/pair#token=…`, valid 10 min) |
 | `bin/agent-up rstudio <project>` | prints the RStudio Server address, user and password (only with `RSTUDIO=1`) |
+| `bin/agent-up jobs <project> [list \| status <name> \| log <name> [-n N] [-f] \| attach [<name>] \| stop <name> [--grace S]]` | the project's long jobs (`agent-job`), without `docker exec` (see [the runbook](../docs/runbooks/long-runs.md)); `attach` and `log -f` need a terminal |
 | `bin/agent-up fetch status \| view \| check <host> \| login \| retry [<host>\|login]` | the paper fetcher's controls (see "Paper fetcher" and [the runbook](../docs/runbooks/paper-fetcher.md)) |
 | `bin/agent-up status \| stop \| down <project>` | `stop` keeps it stopped, even after a reboot; `down` removes the container; named volumes are kept |
 | `bin/agent-inputs scan [--dry-run] \| install-timer \| remove-timer` | links identical input files read-only and reports old ones, for the builders listed in `inputs.conf` (see "Shared inputs") |

@@ -23,6 +23,8 @@ usage:
   agent-up shell <project>               zsh in the container as `agent`
   agent-up pair <project>                print a one-time T3 Code pairing link (valid 10 min) and the app addresses
   agent-up rstudio <project>             print the RStudio Server address, user and password (RSTUDIO=1)
+  agent-up jobs <project> [list|status <name>|log <name> [-n N] [-f]|attach [<name>]|stop <name> [--grace S]]
+                                         the long jobs (agent-job) in a builder or the research container; attach and log -f need a terminal
   agent-up fetch status                  the fetcher: counts per project, papers waiting on a check (by host) or the login
   agent-up fetch view                    the address of the fetcher's browser view; pauses the fetcher while you use it
   agent-up fetch check <host>            open the waiting paper's page on <host> in that browser (tick the check there)
@@ -1830,6 +1832,26 @@ cmd_fetch(){ # agent-up fetch status|view|check <host>|login|retry [<host>|login
   esac
   return "$rc"
 }
+cmd_jobs(){ # agent-up jobs <project> [list|status|log|attach|stop] [ARGS...]: `docker exec -u agent <container> agent-job ...`.
+  # Only these subcommands; the arguments go through as separate words (agent-job checks them again).
+  [ $# -ge 1 ] || usage
+  local cfg c sub tty=() a; cfg="$(cfg_dir "$1")"; c="$(basename "$cfg")-agent-1"
+  shift; sub="${1:-list}"; [ $# -eq 0 ] || shift
+  case "$sub" in
+    list|status|log|attach|stop) ;;
+    *) die "jobs: '$sub' is not allowed here (list, status, log, attach, stop)" ;;
+  esac
+  [ "$(profile "$cfg")" != fetcher ] || die "the fetcher has no agent-job (agent-up fetch status)"
+  case "$sub" in
+    attach) tty=(-it) ;;
+    log) for a in "$@"; do [ "$a" != -f ] || tty=(-it); done ;;
+  esac
+  [ ${#tty[@]} -eq 0 ] || [ -t 0 ] || die "jobs $sub needs a terminal (run it in a terminal window, not from a script)"
+  is_running "$c" || die "'$(basename "$cfg")' is not running (agent-up up $(basename "$cfg"))"
+  docker exec -u agent "$c" sh -c 'command -v agent-job >/dev/null' </dev/null 2>&1 \
+    || die "this container's image has no agent-job yet: agent-up update $(basename "$cfg")"
+  docker exec "${tty[@]}" -u agent "$c" agent-job "$sub" "$@"
+}
 cmd_status(){
   if [ $# -eq 1 ]; then
     local fc; fc="$(cfg_dir "$1")"
@@ -1871,6 +1893,7 @@ case "$cmd" in
   shell)  cmd_shell "$@" ;;
   pair)   cmd_pair "$@" ;;
   rstudio) cmd_rstudio "$@" ;;
+  jobs)   cmd_jobs "$@" ;;
   fetch)  cmd_fetch "$@" ;;
   update) cmd_update "$@" ;;
   busy)   cmd_busy "$@" ;;

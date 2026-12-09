@@ -87,6 +87,9 @@ case "$*" in
     echo "token=fakeTok_123" ;;
   "inspect -f {{range .Config.Env}}{{println .}}{{end}} "*)
     sd="$(dirname "$DLOG")"; [ ! -f "$sd/proto.$4" ] || echo "T3_PROTOCOL=$(cat "$sd/proto.$4")" ;;
+  "exec -u agent "*" sh -c command -v agent-job >/dev/null")   # an image without agent-job: $sd/NOJOB.<container>
+    sd="$(dirname "$DLOG")"; [ ! -f "$sd/NOJOB.$4" ] || exit 1 ;;
+  "exec "*" agent-job "*) echo "AGENT-JOB-OUTPUT" ;;
   "exec -u agent "*" t3 --version") echo "0.9.9" ;;
   "exec -u agent fetcher-agent-1 fetcherctl "*)   # fetcherctl's output: $sd/fetcherctl.out, exit code $sd/fetcherctl.rc
     sd="$(dirname "$DLOG")"; cat "$sd/fetcherctl.out" 2>/dev/null || true; exit "$(cat "$sd/fetcherctl.rc" 2>/dev/null || echo 0)" ;;
@@ -416,6 +419,41 @@ check "passthrough: restored to single GH_TOKEN" grep -qx "      - GH_TOKEN" "$P
 : > "$DLOG"
 check "shell" au shell "$NAME"
 check "  ...docker exec as agent in /workspace" grep -qxF "ARGS: exec -it -u agent -w /workspace $NAME-agent-1 zsh" "$DLOG"
+# jobs: `docker exec -u agent <container> agent-job <sub> <args>`, only the allowed subcommands, args as separate words
+: > "$DLOG"
+check "jobs <project> = agent-job list" aun jobs "$NAME"
+check "  ...docker exec -u agent, no terminal" grep -qxF "ARGS: exec -u agent $NAME-agent-1 agent-job list" "$DLOG"
+: > "$DLOG"; aun jobs "$NAME" status "my job" >/dev/null
+check "jobs status: the name is one argument" grep -qxF "ARGS: exec -u agent $NAME-agent-1 agent-job status my job" "$DLOG"
+: > "$DLOG"; aun jobs "$NAME" list >/dev/null
+check "jobs <project> list" grep -qxF "ARGS: exec -u agent $NAME-agent-1 agent-job list" "$DLOG"
+: > "$DLOG"; aun jobs "$NAME" log run1 -n 20 >/dev/null
+check "jobs log -n passes through (no terminal)" grep -qxF "ARGS: exec -u agent $NAME-agent-1 agent-job log run1 -n 20" "$DLOG"
+: > "$DLOG"; aun jobs "$NAME" stop run1 --grace 5 >/dev/null
+check "jobs stop --grace passes through" grep -qxF "ARGS: exec -u agent $NAME-agent-1 agent-job stop run1 --grace 5" "$DLOG"
+: > "$DLOG"; aun jobs "$NAME" log 'a;b $x' >/dev/null
+check "jobs: shell metacharacters stay one argv word" grep -qxF "ARGS: exec -u agent $NAME-agent-1 agent-job log a;b \$x" "$DLOG"
+refuses "jobs attach needs a terminal" "needs a terminal" aun jobs "$NAME" attach
+refuses "jobs log -f needs a terminal" "needs a terminal" aun jobs "$NAME" log run1 -f
+: > "$DLOG"
+check "jobs attach at a terminal: docker exec -it" script -qec "$(printf '%q ' env HOME="$H" OPLOG="$OPLOG" DLOG="$DLOG" PATH="$T/dstub:$T/bin:$PATH" "$AU" jobs "$NAME" attach run1)" /dev/null
+check "  ...-it -u agent, then agent-job attach run1" grep -qxF "ARGS: exec -it -u agent $NAME-agent-1 agent-job attach run1" "$DLOG"
+: > "$DLOG"
+check "jobs log -f at a terminal: docker exec -it" script -qec "$(printf '%q ' env HOME="$H" OPLOG="$OPLOG" DLOG="$DLOG" PATH="$T/dstub:$T/bin:$PATH" "$AU" jobs "$NAME" log run1 -f)" /dev/null
+check "  ...-it -u agent, then agent-job log run1 -f" grep -qxF "ARGS: exec -it -u agent $NAME-agent-1 agent-job log run1 -f" "$DLOG"
+for bad in server start rm _run bogus; do
+  : > "$DLOG"
+  refuses "jobs $bad is refused" "not allowed" aun jobs "$NAME" "$bad" x
+  check "  ...nothing reached docker" bash -c '! grep -q "agent-job" "$1"' _ "$DLOG"
+done
+refuses "jobs without a project: usage" "usage" aun jobs
+refuses "jobs: unknown project" "no config" aun jobs nosuchproj
+echo 0 > "$T/RUNNING.$NAME-agent-1"
+refuses "jobs: container not running" "is not running" aun jobs "$NAME"
+rm -f "$T/RUNNING.$NAME-agent-1"
+: > "$T/NOJOB.$NAME-agent-1"
+refuses "jobs: image without agent-job" "has no agent-job yet: agent-up update $NAME" aun jobs "$NAME"
+rm -f "$T/NOJOB.$NAME-agent-1"
 statusout="$(au status "$NAME" 2>&1)" && rc=0 || rc=$?
 check "status" test "$rc" -eq 0
 check "  ...compose ps" grep -qxF "ARGS: $C ps" "$DLOG"
@@ -875,6 +913,9 @@ cp "$T/rconf-rs.bak" "$RCFG/project.conf"
 : > "$DLOG"
 check "shell research opens /research/_general" au shell research
 check "  ...docker exec -w /research/_general" grep -qxF "ARGS: exec -it -u agent -w /research/_general research-agent-1 zsh" "$DLOG"
+: > "$DLOG"
+check "jobs research: agent-job in research-agent-1" aun jobs research
+check "  ...docker exec -u agent research-agent-1 agent-job list" grep -qxF "ARGS: exec -u agent research-agent-1 agent-job list" "$DLOG"
 check "stop research without 1Password" au stop research
 check "down research without 1Password" au down research
 # research holds no secrets: project.env may exist only empty (comments)
@@ -2307,6 +2348,7 @@ check "stop fetcher without 1Password" fau stop fetcher
 check "down fetcher without 1Password" fau down fetcher
 check "shell fetcher" fau shell fetcher
 check "  ...opens /papers" grep -qxF "ARGS: exec -it -u agent -w /papers fetcher-agent-1 zsh" "$DLOG"
+refuses "jobs fetcher: the fetcher has no agent-job" 'fetcher has no agent-job' fau jobs fetcher
 refuses "pair fetcher: no T3" 'no T3' fau pair fetcher
 refuses "rstudio fetcher: no RStudio" 'no RStudio' fau rstudio fetcher
 check "  ...and none of it read a token" bash -c '! grep -q "^OP: read" "$1"' _ "$OPLOG"
