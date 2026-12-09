@@ -166,10 +166,11 @@ COPY configure-t3-settings.js /usr/local/lib/agent/configure-t3-settings.js
 COPY t3-projects.js /usr/local/lib/agent/t3-projects.js
 COPY agent-entrypoint.sh /usr/local/bin/agent-entrypoint
 COPY agent-t3.sh /usr/local/bin/agent-t3
+COPY agent-job.sh /usr/local/bin/agent-job
 COPY agent-rstudio.sh /usr/local/bin/agent-rstudio
 COPY rstudio-auth.sh /usr/local/lib/agent/rstudio-auth
 COPY rsession-agent.sh /usr/local/lib/agent/rsession-agent
-RUN chmod 0755 /usr/local/bin/agent-init.sh /usr/local/bin/agent-entrypoint /usr/local/bin/agent-t3 /usr/local/bin/agent-rstudio \
+RUN chmod 0755 /usr/local/bin/agent-init.sh /usr/local/bin/agent-entrypoint /usr/local/bin/agent-t3 /usr/local/bin/agent-job /usr/local/bin/agent-rstudio \
       /usr/local/lib/agent/rstudio-auth /usr/local/lib/agent/rsession-agent \
     && chmod 0644 /etc/rstudio/rserver.conf /etc/rstudio/rsession.conf /etc/rstudio/agent-database.conf /etc/rstudio/file-locks \
          /etc/rstudio/rstudio-prefs.json
