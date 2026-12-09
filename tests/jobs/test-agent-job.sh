@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for agent-job (docs/superpowers/plans/2026-12-09-agent-job.md). Runs inside the image
 # (/usr/local/bin/agent-job) and locally from the repo. Own tmux socket and folder per run.
-# Locally, from inside a T3/Claude session, set AGENT_JOB_TEST_ANY_PARENT=1 (the server refuses to
+# Locally, from inside a T3/Claude session, set AGENT_JOB_TEST_ONLY_ANY_PARENT=1 (the server refuses to
 # start below such a process, which is the point of case 3).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -36,7 +36,7 @@ out=$(J server 2>&1); rc=$?
 # 3. server refuses below an ancestor that looks like `t3 serve`. The ancestor is fake (argv0 t3, an
 # argument serve), so this runs anywhere, with or without the test bypass in the caller's environment.
 tmux -L "$AGENT_JOB_SOCKET" kill-server
-out=$(env -u AGENT_JOB_TEST_ANY_PARENT bash -c 'exec -a t3 bash -c "\"\$0\" server; echo rc=\$?" "$1" serve' t3 "$JOB" 2>&1)
+out=$(env -u AGENT_JOB_TEST_ONLY_ANY_PARENT bash -c 'exec -a t3 bash -c "\"\$0\" server; echo rc=\$?" "$1" serve' t3 "$JOB" 2>&1)
 { grep -q 'rc=3' <<<"$out" && grep -q 'refusing' <<<"$out"; } && ok "server refuses below t3 serve" || bad "server below t3 serve ($out)"
 tmux -L "$AGENT_JOB_SOCKET" has-session 2>/dev/null && bad "refused server was started anyway" || ok "refusal started nothing"
 JOBVAR_SRV=srv J server >/dev/null 2>&1; is "server back up for the next cases" tmux -L "$AGENT_JOB_SOCKET" has-session -t =jobs
@@ -79,8 +79,9 @@ kill -0 "$lpid" 2>/dev/null && bad "stopped job still alive" || ok "stopped job 
 J start stubborn -- bash -c 'trap "" TERM; sleep 300' >/dev/null
 waitfor stubborn state running
 sleep 0.3   # let bash set its trap before TERM arrives
-s=$(date +%s); J stop stubborn --grace 2 >/dev/null; e=$(( $(date +%s) - s ))
-[ "$(get stubborn state)" = stopped ] && [ "$(get stubborn signal)" = KILL ] && ok "stubborn: KILL after grace (${e}s)" || bad "stubborn: $(get stubborn state) $(get stubborn signal)"
+s=$(date +%s%N); J stop stubborn --grace 2 >/dev/null; e=$(( ($(date +%s%N) - s) / 1000000 ))
+[ "$(get stubborn state)" = stopped ] && [ "$(get stubborn signal)" = KILL ] && ok "stubborn: stopped, signal=KILL" || bad "stubborn: $(get stubborn state) $(get stubborn signal)"
+[ "$e" -ge 2000 ] && [ "$e" -lt 7000 ] && ok "stubborn: KILL came after the grace time, not before or long after (${e} ms)" || bad "stubborn: stop took ${e} ms, want 2000..7000"
 
 # 9. The job gets the server's environment, not the client's.
 JOBVAR_CLI=cli J start envjob -- bash -c 'echo "srv=${JOBVAR_SRV:-} cli=${JOBVAR_CLI:-}"' >/dev/null
@@ -103,13 +104,55 @@ J start pane.job -- sleep 300 >/dev/null; waitfor pane.job state running
 ppid=$(get pane.job pid); pane=$(get pane.job pane)
 tmux -L "$AGENT_JOB_SOCKET" kill-pane -t "$pane"
 waitfor pane.job state stopped 100 && ok "pane killed: recorded stopped" || bad "pane kill: $(get pane.job state)"
+[ "$(get pane.job signal)" = TERM ] && ok "pane killed: signal=TERM" || bad "pane kill signal: '$(get pane.job signal)'"
 sleep 0.2; kill -0 "$ppid" 2>/dev/null && bad "job survived its pane" || ok "job ended with its pane"
 
-# 13. The keep-alive loop of agent-entrypoint: TERM ends it at once (no trap, even inside `sleep`).
-bash -c 'while :; do sleep 30; :; done' & lp=$!
-sleep 0.3; sp=$(pgrep -P "$lp" | head -n 1)
-s=$(date +%s%N); kill -TERM "$lp"; wait "$lp" 2>/dev/null; e=$(( ($(date +%s%N) - s) / 1000000 ))
-[ -z "$sp" ] || kill "$sp" 2>/dev/null   # the orphaned sleep (docker stop ends it with the container)
-[ "$e" -lt 1000 ] && ok "keep-alive loop ends on TERM in ${e} ms" || bad "keep-alive loop took ${e} ms"
+# 13. Review round 1: tmux must not see the command or the folder.
+J start semi -- printf '%s|' a \; b >/dev/null; waitfor semi state exited
+[ "$(J log semi)" = 'a|;|b|' ] && ok "an argument of exactly ';' reaches the job intact" || bad "';' argument: $(J log semi)"
+mkdir "$T/w#{session_name}d"
+J start fmtcwd --cwd "$T/w#{session_name}d" -- pwd >/dev/null; waitfor fmtcwd state exited
+[ "$(J log fmtcwd)" = "$(cd "$T/w#{session_name}d" && pwd -P)" ] && ok "a folder with #{...} in its name is used literally" || bad "format cwd: $(J log fmtcwd)"
+
+# 14. Two starts of one name at once: exactly one wins.
+for i in 1 2 3 4 5; do ( J start race -- sleep 300 >/dev/null 2>&1; echo $? >"$T/race.$i" ) & done; wait
+wins=$(cat "$T"/race.* | grep -c '^0$'); [ "$wins" = 1 ] && ok "concurrent start: exactly one wins" || bad "concurrent start: $wins winners"
+waitfor race state running; J stop race --grace 1 >/dev/null
+
+# 15. --grace and -n are decimal ("08" is 8, not an octal error); absurd values are refused before anything is sent.
+J start g8 -- sleep 300 >/dev/null; waitfor g8 state running
+out=$(J stop g8 --grace 99999 2>&1); rc=$?
+[ "$rc" = 2 ] && [ "$(get g8 state)" = running ] && ok "--grace 99999 refused, nothing sent" || bad "--grace 99999 (rc=$rc: $out)"
+out=$(J stop g8 --grace 08 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(get g8 state)" = stopped ] && ok "--grace 08 accepted as 8" || bad "--grace 08 (rc=$rc: $out)"
+out=$(J log g8 -n 08 2>&1); [ $? = 0 ] && ok "-n 08 accepted" || bad "-n 08 ($out)"
+
+# 16. A TERM-ignoring child of the job does not survive its pane. The job's own process dies of TERM at once;
+# the wrapper then TERMs the rest of the group and KILLs it after 10 s.
+J start kid -- bash -c '(trap "" TERM; exec sleep 305) & echo child=$!; wait' >/dev/null; waitfor kid state running
+for _ in $(seq 1 30); do grep -q '^child=' "$AGENT_JOB_DIR/kid.log" && break; sleep 0.1; done
+kidpid=$(sed -n 's/^child=//p' "$AGENT_JOB_DIR/kid.log")
+sleep 0.3; tmux -L "$AGENT_JOB_SOCKET" kill-pane -t "$(get kid pane)"
+waitfor kid state stopped 200 && ok "kid: pane killed, recorded stopped" || bad "kid state: $(get kid state)"
+[ "$(get kid signal)" = TERM ] && ok "kid: signal=TERM (the job's real status, not the wrapper's HUP)" || bad "kid signal: '$(get kid signal)'"
+[ -n "$kidpid" ] && ! kill -0 "$kidpid" 2>/dev/null && ok "kid: the TERM-ignoring child is gone" || bad "kid: child $kidpid survived"
+
+# 17. The keep-alive loop of agent-entrypoint, taken from the real file: TERM ends it at once, `sleep 30` intact.
+ep="$ROOT/images/base/agent-entrypoint.sh"; [ -r "$ep" ] || ep=/usr/local/bin/agent-entrypoint   # the repo file locally, the installed one in the image smoke
+loop=$(grep -m1 '^while :; do sleep 30;' "$ep")
+if [ -z "$loop" ]; then bad "keep-alive loop not found in $ep"; else
+  bash -c "$loop" & lp=$!
+  sleep 0.3; sp=$(pgrep -P "$lp" | head -n 1)
+  s=$(date +%s%N); kill -TERM "$lp"; wait "$lp" 2>/dev/null; e=$(( ($(date +%s%N) - s) / 1000000 ))
+  [ -z "$sp" ] || kill "$sp" 2>/dev/null   # the orphaned sleep (docker stop ends it with the container)
+  [ "$e" -lt 1000 ] && [ -n "$sp" ] && ok "keep-alive loop (from $ep) ends on TERM in ${e} ms" || bad "keep-alive loop: ${e} ms, sleep child '$sp'"
+fi
+
+# 18. The job server dies (last, it ends the server): every wrapper gets HUP, passes TERM on, records stopped.
+J start survivor -- sleep 300 >/dev/null; waitfor survivor state running
+spid=$(get survivor pid)
+tmux -L "$AGENT_JOB_SOCKET" kill-server
+waitfor survivor state stopped 100 && [ "$(get survivor signal)" = TERM ] && ok "server killed: job recorded stopped, signal=TERM" || bad "server death: $(get survivor state) '$(get survivor signal)'"
+kill -0 "$spid" 2>/dev/null && bad "job survived the server" || ok "server killed: the job is gone"
 
 exit "$fail"

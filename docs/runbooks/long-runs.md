@@ -43,23 +43,25 @@ Leave with `Ctrl-b` then `d`. Everything else is `agent-job list`, `status` and 
 | `running` | The job is alive. |
 | `exited` | It ended by itself. `exit=` is its exit code; `signal=` is set if it was killed by one. |
 | `stopped` | It ended because of `agent-job stop` or because its window was closed. |
-| `lost` | The record says running, but the process is gone: the container restarted, or the job server died. |
+| `lost` | The record says running, but the job's process is gone and nothing recorded its end: the wrapper itself vanished (the container restarted, or something sent SIGKILL to everything). If only the job server dies, the wrappers get HUP, stop their jobs and record `stopped`. Restarting the server never revives jobs. |
+| `failed` | The job never started (its folder was gone, or the wrapper did not run). `status` shows `reason=`. |
 
 ## Messages
 
 | Message | What it means and what to do |
 |---|---|
 | `the job server is not running` | The server is down. The container's main process restarts it within 30 s. If it stays down, restart the container (`agent-up up <project>`), or from the host `docker exec -u agent <container> agent-job server`. |
-| `refusing to start the job server below ...` | `agent-job server` was run from inside T3 or a Claude/Codex session. A server started there would be killed with every job at the next idle release. Run it from the host as above. |
+| `refusing to start the job server below ...` | `agent-job server` was run from inside T3 or a Claude/Codex session. A server started there would be killed with every job at the next idle release. Run it from the host as above. Do not work around this. |
 | `job 'NAME' already exists` | Use another name, or `agent-job rm NAME` first. |
 | `job 'NAME' is not running` | `stop` only works on a running job. |
 
 ## Limits
 
-- Jobs end when the container stops. A job that must survive a restart needs its own resume logic.
+- Jobs end when the container stops or restarts, **without warning**: `docker stop` and a restart kill them without a TERM first, so a job cannot save its state at that moment. A job that must survive a restart needs its own resume logic.
+- `exit=` and `signal=`: the shell cannot tell a job that exited with code 143 from one killed by TERM. `signal=` is recorded whenever the exit code is above 128, so read it with that in mind.
 - `stop` signals the job's process group. A program that moves its children to another group may leave
   them behind.
-- The job starts with no keyboard (its input is empty) and ignores Ctrl-C. Use `stop`.
+- The job starts with no keyboard: its input is empty. Use `stop` to end it.
 - The server is the first thing the container starts. If you ever see jobs disappear after an idle
   period, run `agent-job list`: `lost` with no restart in between means the server was killed; tell the
   agent so it can look at T3's log.
