@@ -26,6 +26,7 @@ check "libgit2 present (gert binary and source build)" bash -c 'dpkg -s libgit2-
 check "geos/proj present"              bash -c 'dpkg -s libgeos-dev libproj-dev libudunits2-dev'
 check "no ubuntugis PPA"               bash -c 'f=(/etc/apt/sources.list.d/); [ -f /etc/apt/sources.list ] && f+=(/etc/apt/sources.list); test -d /etc/apt/sources.list.d; set +e; grep -rqi ubuntugis "${f[@]}" >/dev/null 2>&1; test $? -eq 1'
 check "tmux"                           tmux -V
+check "agent-job: server, jobs, stop, refusals (tests/jobs)" bash "$(dirname "$0")/../jobs/test-agent-job.sh"
 check "exiftool"                       exiftool -ver
 check "gdb"                            gdb --version
 check "gdb: debuginfod off by default" bash -c 'gdb -batch -ex "show debuginfod enabled" 2>&1 | grep -qi "\"off\""'
