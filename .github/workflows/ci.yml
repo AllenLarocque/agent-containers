@@ -579,7 +579,7 @@ jobs:
       - name: update-candidates unit test (pinned vs eligible upstream versions)
         if: always()
         run: bash tests/ci/test-update-candidates.sh
-      - name: login-warnings unit test (Claude login file: host writer and update-agent reader)
+      - name: login-warnings unit test (Claude login file, host writer and update-agent reader)
         if: always()
         run: bash tests/ci/test-login-warnings.sh
       # Docker on the runner: pulls the pinned Playwright image, installs the engine's dependencies with the
