@@ -215,3 +215,30 @@ is no digests PR and no `[q]uit / [c]ontinue` prompt any more: `agent-up update`
 if the build attestation on `latest` shows `publish` built it on `main`, from the newest image
 change, in the newest successful run. Otherwise the project is skipped with a reason. The pull of
 `main` and the re-exec of the new launcher stay as that amendment describes.
+
+## Amendment 2026-12-11: Claude Code plugins are pinned and join the weekly bundle
+
+Until now `agent-init` installed claude-hud, superpowers and message-timestamps from their GitHub
+marketplaces, at whatever version was current when a container's Claude config volume was first
+created, and never again. `claude plugin install` does nothing for an installed plugin, and third-party
+marketplaces don't auto-update. On 2026-12-11 spades_pe was running claude-hud 0.11.2 when 0.22.0 was
+out. The PE/AI plugins came from the pinned `/opt/reference/pe-ai`, but Claude Code copies a plugin into
+its cache and compares version strings, and PE/AI is always 0.1.0. So a new PE/AI commit never
+reached a container either.
+
+- **Pins:** `images/base/agent-plugins/pins.tsv`, one line per plugin (repository, full commit, the
+  `plugin.json` version at that commit, and how it is tracked). PE/AI moved there from the Dockerfile's
+  `PE_AI_COMMIT`. The image build (`fetch-plugins.sh`) fetches each plugin at its commit and fails if
+  the name or version disagrees. It puts PE/AI at `/opt/reference/pe-ai` and the rest into the local
+  marketplace `agent-plugins` at `/opt/agent-plugins`, which is root-owned so agents can't change
+  plugin code.
+- **Install:** `install-plugins.sh` (run by `agent-init`) installs from those two local marketplaces,
+  and reinstalls a plugin whenever its pinned commit differs from the one recorded in
+  `$CLAUDE_CONFIG_DIR/plugins/agent-plugin-pins`, whatever its version string says. On the first start
+  of the new image it retires the old GitHub marketplaces. The status line runs claude-hud from
+  `/opt/agent-plugins`, not from the cache.
+- **Updates:** `scripts/plugin-candidates.sh` finds the newest default-branch commit past the cooldown
+  (for `track=version`, only when its `plugin.json` version changed). The update agent reads each
+  move's commits and changed files, reports any hook, MCP or credential-touching change as a security
+  item, and bumps the commit and version columns in the bundle PR. A plugin move is big only through
+  the existing criteria.

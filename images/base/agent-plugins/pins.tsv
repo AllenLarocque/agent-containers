@@ -1,0 +1,13 @@
+# Claude Code plugins baked into the image at pinned commits (docs/specs/2026-10-17-update-flow-design.md,
+# amendment 2026-12-11). TAB-separated: name, GitHub repo, full commit sha, the version in its
+# .claude-plugin/plugin.json at that commit ("-" if none is checked), how the update agent tracks it:
+#   version  = the newest default-branch commit (past the cooldown) whose plugin.json version differs
+#   commit   = the newest default-branch commit past the cooldown
+# pe-ai is the PredictiveEcology/AI marketplace (3 plugins) and the reading copy at /opt/reference/pe-ai;
+# every other line is one plugin in the image's local marketplace "agent-plugins" (/opt/agent-plugins).
+# The update agent edits ONLY the commit and version columns. agent-init reinstalls a plugin whenever
+# its commit here differs from the one recorded in the container's Claude config volume.
+pe-ai	PredictiveEcology/AI	e7ae689751316dfe742f31b32d0d659accd0cc41	-	commit
+claude-hud	jarrodwatts/claude-hud	4669accbf2e8530a2dd80bd992787146cc43c987	0.22.0	version
+superpowers	obra/superpowers	22f0b463e7a5e579904dd6211a520321035526f7	7.0.2	version
+message-timestamps	zoharbabin/claude-code-message-timestamps	3ca69cfe8530d4afa772d6615b6543982b0bab1f	1.3.0	version

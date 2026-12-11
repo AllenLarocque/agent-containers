@@ -43,8 +43,9 @@ const statuslineScript = [
   `case "$cols" in ""|*[!0-9]*) cols=$(stty size </dev/tty 2>/dev/null | awk ${Q}{print $2}${Q});; esac`,
   'case "$cols" in ""|*[!0-9]*) cols=120;; esac',
   'export COLUMNS=$(( cols > 4 ? cols - 4 : 1 ))',
-  `plugin_dir=$(ls -d "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/claude-hud/*/ 2>/dev/null | awk -F/ ${Q}{ print $(NF-1) "\\t" $(0) }${Q} | grep -E ${Q}^[0-9]+\\.[0-9]+\\.[0-9]+[[:space:]]${Q} | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -1 | cut -f2-)`,
-  `exec "${runtimePath}" "\${plugin_dir}dist/index.js"`,
+  // claude-hud straight from the image (the commit pinned in agent-plugins/pins.tsv), never a cached copy:
+  // an older or newer one left in plugins/cache could otherwise win.
+  `exec "${runtimePath}" /opt/agent-plugins/claude-hud/dist/index.js`,
 ].join('; ');
 
 json.statusLine = {
