@@ -560,7 +560,7 @@ jobs:
         if: always()
         run: |
           shellcheck --version
-                    shellcheck -S warning images/base/*.sh tests/*/*.sh scripts/*.sh images/research/paper-tools/*.sh images/fetcher/*.sh images/fetcher/fetcher-view bin/agent-up bin/agent-new
+                    shellcheck -S warning images/base/*.sh tests/*/*.sh scripts/*.sh images/research/paper-tools/*.sh images/fetcher/*.sh images/fetcher/fetcher-view bin/agent-up bin/agent-new bin/agent-logins
       - name: CI classifier unit test (which change sets may skip the image build)
         if: always()
         run: bash tests/ci/test-classify.sh
@@ -579,6 +579,9 @@ jobs:
       - name: update-candidates unit test (pinned vs eligible upstream versions)
         if: always()
         run: bash tests/ci/test-update-candidates.sh
+      - name: login-warnings unit test (Claude login file, host writer and update-agent reader)
+        if: always()
+        run: bash tests/ci/test-login-warnings.sh
       # Docker on the runner: pulls the pinned Playwright image, installs the engine's dependencies with the
       # network on, then runs the tests with --network none (fixture server on the container's loopback).
       - name: fetcher engine tests (pinned Playwright image; tests offline)

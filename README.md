@@ -22,6 +22,12 @@ for the `publish` run it triggers to finish, then run `bin/agent-up update --all
 on `main`; it needs `gh auth login` on the host), re-add the environments it lists (after a T3
 protocol change), then update the apps. Details: `project-template/README.md`.
 
+**Claude logins:** a `/login` lasts a fixed ~28 days. `bin/agent-logins install-timer` (once, on the
+host) records every container's sign-in end date each Monday, and the weekly update agent opens the
+issue `logins: Claude Code sign-ins ending soon` about 10 days before one ends: run `/login` in the
+containers it names. Containers outside agent-up (other compose projects) go one per line in
+`~/.config/agent-containers/logins-extra`. `bin/agent-logins check` shows the dates now.
+
 **Paper fetcher:** a third, shared container, `fetcher`, fetches the papers the research bot lists
 by DOI with a sandboxed browser (no agent, no tokens). Papers behind a bot check or your library
 login wait for you: `agent-up fetch status | view | check <host> | login | retry`. Setup, risks and
