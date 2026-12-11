@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# agent-logins: HOST-side weekly check of when each Claude Code login (`/login`) ends.
+# A /login lasts a fixed ~28 days however much it is used (code.claude.com/docs/en/authentication), so
+# containers logged in together drop together. This reads `claude auth status --text` in every running
+# agent container (plus the host and any extra containers listed in $CFG_ROOT/logins-extra) and writes
+# ONE small file of names and dates into the shared agent memory. The weekly update agent reads it with
+# scripts/login-warnings.sh and opens or refreshes an issue when a login ends soon
+# (docs/agents/update-agent.md, step 1b). Only names, dates and states are written: never a token,
+# email or account id. It changes no container.
+#
+#   agent-logins check            check now: print a table, write the file
+#   agent-logins install-timer    run `check` every Monday 07:00 (before the update agent's 10:00 run)
+#   agent-logins remove-timer     stop and remove the timer
+#
+# Env: AGENT_LOGINS_OUT (the file; default <AGENT_MEMORY_DIR of agent-containers-dev>/status/claude-logins.tsv),
+#      AGENT_CONTAINERS_CONFIG (default ~/.config/agent-containers).
+# File format (v1), one record per line, TAB-separated:
+#   # agent-logins v1
+#   checked<TAB><YYYY-MM-DDTHH:MM:SSZ>
+#   login<TAB><name><TAB>ok<TAB><earliest end YYYY-MM-DD><TAB><latest end YYYY-MM-DD>
+#   login<TAB><name><TAB>out|unknown<TAB>-<TAB>-
+set -euo pipefail
+
+CFG_ROOT="${AGENT_CONTAINERS_CONFIG:-$HOME/.config/agent-containers}"
+UNIT=agent-logins
+die(){ printf 'agent-logins: %s\n' "$*" >&2; exit 1; }
+NAME_RE='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
+
+out_file(){
+  [ -z "${AGENT_LOGINS_OUT:-}" ] || { printf '%s\n' "$AGENT_LOGINS_OUT"; return; }
+  local conf="$CFG_ROOT/agent-containers-dev/project.conf" dir
+  [ -f "$conf" ] || die "no $conf: set AGENT_LOGINS_OUT to the file to write (it must be inside the update agent's /opt/memory)"
+  dir="$(sed -n 's/^AGENT_MEMORY_DIR=//p' "$conf" | tail -n 1)"
+  dir="${dir/#\$HOME/$HOME}"; dir="${dir/#\~/$HOME}"
+  [ -n "$dir" ] && [ -d "$dir" ] || die "AGENT_MEMORY_DIR in $conf is unset or not a directory"
+  printf '%s/status/claude-logins.tsv\n' "$dir"
+}
+
+# parse_status: `claude auth status --text` on stdin -> "ok<TAB><earliest><TAB><latest>" | "out<TAB>-<TAB>-" | "unknown<TAB>-<TAB>-"
+# Known wording (Claude Code 2.1.33x): "Sign-in ends: between 2027-01-06 and 2027-01-09 (2027-01-09T12:16:44.709Z)"
+# and "Sign-in ends: any day now, by 2026-12-13 (2026-12-13T20:46:27.781Z)".
+parse_status(){
+  local txt line early late
+  txt="$(cat)"
+  line="$(grep -m1 -i '^[[:space:]]*sign-in ends:' <<<"$txt" || true)"
+  if [ -n "$line" ]; then
+    late="$(grep -oE '\([0-9]{4}-[0-9]{2}-[0-9]{2}T' <<<"$line" | head -n 1 | tr -d '(T')"
+    early="$(grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$line" | head -n 1)"
+    if [ -n "$late" ] && [ -n "$early" ]; then printf 'ok\t%s\t%s\n' "$early" "$late"; return; fi
+  fi
+  if grep -qi -E 'not logged in|not signed in|please run /login|no credentials' <<<"$txt"; then
+    printf 'out\t-\t-\n'
+  else
+    printf 'unknown\t-\t-\n'
+  fi
+}
+
+containers(){
+  docker ps --filter label=com.docker.compose.service=agent --format '{{.Names}}' </dev/null 2>/dev/null || true
+  [ ! -f "$CFG_ROOT/logins-extra" ] || sed -e 's/#.*//' -e 's/[[:space:]]//g' "$CFG_ROOT/logins-extra"
+}
+
+cmd_check(){
+  local out tmp c st now rc txt
+  out="$(out_file)"
+  mkdir -p "$(dirname "$out")"
+  tmp="$(mktemp "$(dirname "$out")/.claude-logins.XXXXXX")"
+  trap 'rm -f "$tmp"' EXIT
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  { printf '# agent-logins v1 (bin/agent-logins in agent-containers; read by scripts/login-warnings.sh)\n'
+    printf 'checked\t%s\n' "$now"
+    if command -v claude >/dev/null 2>&1; then
+      st="$( (claude auth status --text </dev/null 2>&1 || true) | parse_status)"
+      printf 'login\thost\t%s\n' "$st"
+    fi
+    while IFS= read -r c; do
+      [ -n "$c" ] || continue
+      [[ $c =~ $NAME_RE ]] || { printf 'agent-logins: skipping odd container name\n' >&2; continue; }
+      # 127 = no claude in it (the fetcher has no agent by design; or Claude Code is still installing): not a login, skip it.
+      rc=0; txt="$(timeout 30 docker exec "$c" sh -c 'command -v claude >/dev/null || exit 127; claude auth status --text 2>&1' </dev/null 2>&1)" || rc=$?
+      if [ "$rc" -eq 127 ]; then printf 'agent-logins: %s has no claude command, skipped\n' "$c" >&2; continue; fi
+      st="$(parse_status <<<"$txt")"
+      printf 'login\t%s\t%s\n' "$c" "$st"
+    done < <(containers | sort -u)
+  } > "$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$out"
+  trap - EXIT
+  printf 'agent-logins: wrote %s\n' "$out"
+  awk -F'\t' '$1=="login"{printf "  %-32s %-8s %s\n", $2, $3, ($3=="ok" ? "ends " $4 " to " $5 : "")}' "$out"
+}
+
+unit_dir(){ printf '%s/systemd/user\n' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
+
+cmd_install_timer(){
+  local script d
+  script="$(readlink -f "$0")"
+  [[ $script =~ ^[A-Za-z0-9/_.-]+$ ]] || die "the script path '$script' has characters a systemd unit cannot hold safely; move the clone to a plain path"
+  d="$(unit_dir)"; mkdir -p "$d"
+  # PATH: systemd user units get a minimal one; docker and claude (often ~/.local/bin) must be found.
+  printf '[Unit]\nDescription=Record when each Claude Code login ends (agent-logins)\n\n[Service]\nType=oneshot\nEnvironment=PATH=%s\nExecStart=/usr/bin/env bash %s check\n' \
+    "$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" "$script" > "$d/$UNIT.service"
+  printf '[Unit]\nDescription=Weekly agent-logins check (before the Monday 10:00 update agent)\n\n[Timer]\nOnCalendar=Mon *-*-* 07:00:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
+    > "$d/$UNIT.timer"
+  systemctl --user daemon-reload && systemctl --user enable --now "$UNIT.timer" \
+    || die "the units are written but systemctl could not enable the timer"
+  printf 'agent-logins: weekly timer enabled (systemctl --user list-timers %s.timer)\n' "$UNIT"
+}
+
+cmd_remove_timer(){
+  systemctl --user disable --now "$UNIT.timer" 2>/dev/null || true
+  rm -f "$(unit_dir)/$UNIT.service" "$(unit_dir)/$UNIT.timer"
+  systemctl --user daemon-reload 2>/dev/null || true
+  printf 'agent-logins: timer removed\n'
+}
+
+# Sourced by the tests (AGENT_LOGINS_LIB=1): define the functions only.
+[ -z "${AGENT_LOGINS_LIB:-}" ] || return 0
+case "${1:-}" in
+  check) cmd_check ;;
+  install-timer) cmd_install_timer ;;
+  remove-timer) cmd_remove_timer ;;
+  *) sed -n '12,14p' "$0" | sed 's/^# *//' >&2; exit 2 ;;
+esac
