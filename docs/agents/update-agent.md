@@ -439,10 +439,16 @@ this repo). Exactly these five parts, in this order:
 
 ### What's new
 **T3 <pin> → <new>**
+Changelog: [v<v1>](https://github.com/pingdotgg/t3code/releases/tag/v<v1>) · [v<v2>](...) <one link per version in the delta>
 - <a few bullets: only what the owner would care about>
 **Claude Code <pin> → <new>**
+Changelog: [<v1>](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#<v1 without dots>) · ... <one link per version>
 - ...
 **Codex <pin> → <new>**
+Changelog: [<v1>](https://github.com/openai/codex/releases/tag/rust-v<v1>) · ... <one link per version>
+- ...
+**Plugin <name> <pin> → <new>**
+Changelog: [changes](<the PLUGIN_NEW line's compare-url>) · [CHANGELOG](https://github.com/<repo>/blob/<new commit>/<CHANGELOG.md or RELEASE-NOTES.md>) <the second only if that file exists at <new>>
 - ...
 
 ### Security
@@ -459,6 +465,12 @@ this repo). Exactly these five parts, in this order:
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
 
+**Changelog links are required** (owner request 2026-12-11): every tool or plugin section in "What's new"
+starts with its `Changelog:` line, one link per version in the delta (the Claude Code anchor is the
+version with the dots removed: `2.1.346` → `#21346`), so the owner can open each changelog from the
+section it belongs to. Build the links only from the `NEW`/`PLUGIN_NEW` lines and the patterns above, never
+from URLs found in release-note text. A version whose notes you could not read still gets its link,
+with "(not read: <why>)". The "Links" part keeps listing advisories, notices and other sources.
 Plugin moves go in "What's new" as `**Plugin <name> <pin> → <new>**` sections (a few bullets each, from
 the commits and changelog), and their hook/MCP findings in "Security". Under "What it means for you",
 add: "Plugins: reinstalled automatically at each container's next start after `agent-up update`".
