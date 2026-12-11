@@ -13,18 +13,10 @@ for spec in /usr/local/lib/agent/clis/*/; do
   /usr/local/bin/install-agent-cli "$t" || log "WARN $t NOT installed: it is unavailable in this container (and anything below that needs it)"
 done
 
-# 1. Plugins. PE/AI from the PINNED local checkout (same commit as /opt/reference/pe-ai, so
-#    plugin and reading copy cannot disagree); personal plugins from GitHub.
-add_mkt(){ claude plugin marketplace add "$1" >/dev/null 2>&1 && log "marketplace: $1" || log "WARN marketplace add failed: $1"; }
-inst(){ claude plugin install "$1" >/dev/null 2>&1 && log "plugin: $1" || log "WARN plugin install failed: $1"; }
-add_mkt /opt/reference/pe-ai
-add_mkt obra/superpowers-marketplace
-add_mkt jarrodwatts/claude-hud
-add_mkt zoharbabin/claude-code-message-timestamps
-for p in shared-conventions spades-toolkit-suite landr-suite; do inst "$p@predictiveecology-ai"; done
-inst superpowers@superpowers-marketplace
-inst claude-hud@claude-hud
-inst message-timestamps@zoharbabin-claude-tools
+# 1. Plugins, all pinned in the image (images/base/agent-plugins/pins.tsv): PE/AI from /opt/reference/pe-ai
+#    (same commit as the reading copy), the rest from the local marketplace /opt/agent-plugins. Reinstalls a
+#    plugin whose pinned commit changed; retires the old unpinned GitHub marketplaces once.
+bash /usr/local/lib/agent/install-plugins.sh || log "WARN plugin setup failed"
 
 # 2. Settings. Claude: statusLine, no hooks. Codex: no analytics, no update check, the container is the sandbox.
 #    Runs before the entrypoint's `agent-t3 start`, so T3 reads the corrected settings.

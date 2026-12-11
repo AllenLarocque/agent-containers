@@ -8,7 +8,6 @@ ARG TZ=America/Los_Angeles
 ARG UV_VERSION=0.12.19
 # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the release asset ...tar.gz.sha256 (a mismatch fails the build).
 ARG UV_SHA256=23bf5552d220e0842b65c862097b2ebaeba0064b74eda5e565e77fd25969d8c8
-ARG PE_AI_COMMIT=e7ae689751316dfe742f31b32d0d659accd0cc41
 # T3 Code server (MIT; spec §13.1), pinned: sha256 of t3-<ver>-linux-x64.tar.gz from the release's SHA256SUMS.
 ARG T3_VERSION=0.1.13
 ARG T3_SHA256=64e0f8446d3f618b157d4e5a0a6808ab3c8bf1a1b3e44eab3100e554be05e5d7
@@ -155,10 +154,16 @@ RUN chmod 0755 /usr/local/bin/init-firewall.sh \
     && echo "agent ALL=(root) NOPASSWD: /usr/local/bin/init-firewall.sh" > /etc/sudoers.d/agent-firewall \
     && chmod 0440 /etc/sudoers.d/agent-firewall
 
-# PredictiveEcology/AI at the pinned commit: reading copy AND plugin marketplace source.
-RUN git clone --quiet https://github.com/PredictiveEcology/AI.git /opt/reference/pe-ai \
-    && git -C /opt/reference/pe-ai checkout --quiet "${PE_AI_COMMIT}" \
-    && chown -R agent:agent /opt/reference
+# Claude Code plugins at the commits pinned in agent-plugins/pins.tsv (the update agent bumps them):
+# PredictiveEcology/AI (reading copy AND its own marketplace) at /opt/reference/pe-ai, and the third-party
+# plugins as the local marketplace "agent-plugins" at /opt/agent-plugins (root-owned: agents cannot change
+# plugin code). agent-init installs from both (agent-plugins/install-plugins.sh).
+COPY agent-plugins/pins.tsv agent-plugins/fetch-plugins.sh /tmp/agent-plugins/
+RUN bash /tmp/agent-plugins/fetch-plugins.sh /tmp/agent-plugins/pins.tsv /opt/agent-plugins /opt/reference/pe-ai \
+    && rm -rf /tmp/agent-plugins \
+    && chown -R agent:agent /opt/reference \
+    && chmod -R a+rX,go-w /opt/agent-plugins
+COPY agent-plugins/install-plugins.sh /usr/local/lib/agent/install-plugins.sh
 COPY agent-init.sh /usr/local/bin/agent-init.sh
 COPY configure-claude-settings.js /usr/local/lib/agent/configure-claude-settings.js
 COPY configure-codex-config.js /usr/local/lib/agent/configure-codex-config.js
