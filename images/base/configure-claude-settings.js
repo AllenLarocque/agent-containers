@@ -52,6 +52,13 @@ json.statusLine = {
   command: `bash -c '${statuslineScript}'`,
 };
 json.skipDangerousModePermissionPrompt = true;
+// Owner decision 2026-12-11: compaction happens mostly when the owner chooses (/compact at a good
+// moment). Auto-compact stays on as a safety net but waits until the window is 90% full, and idle
+// compaction (after ~1 hour without a request) is off: both were dropping work mid-flow. Set on every
+// start, so a /config change inside a container lasts only until the next start.
+// code.claude.com/docs/en/settings-reference#idlecompaction, code.claude.com/docs/en/env-vars
+json.idleCompaction = false;
+json.env = Object.assign({}, json.env, { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '90' });
 // Owner decision 2026-10-07: builder containers default to bypassPermissions (= --dangerously-skip-
 // permissions). The container is the safety boundary (firewall, scoped token, merge gate), not prompts.
 json.permissions = Object.assign({}, json.permissions, { defaultMode: 'bypassPermissions' });
@@ -80,7 +87,7 @@ if (Object.prototype.hasOwnProperty.call(json, 'hooks')) {
 }
 
 fs.writeFileSync(settingsPath, JSON.stringify(json, null, 2) + '\n');
-console.log(`Wrote statusLine + skipDangerousModePermissionPrompt + defaultMode=bypassPermissions + the paper-search Sci-Hub deny rules to ${settingsPath}`);
+console.log(`Wrote statusLine + skipDangerousModePermissionPrompt + idleCompaction=false + auto-compact at 90% + defaultMode=bypassPermissions + the paper-search Sci-Hub deny rules to ${settingsPath}`);
 
 // The server is a user-scope MCP server in $CLAUDE_CONFIG_DIR/.claude.json (where `claude mcp add
 // --scope user` writes; written here because agent-init may run before claude is installed). Its start
