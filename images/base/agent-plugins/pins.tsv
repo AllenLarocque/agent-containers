@@ -7,7 +7,7 @@
 # every other line is one plugin in the image's local marketplace "agent-plugins" (/opt/agent-plugins).
 # The update agent edits ONLY the commit and version columns. agent-init reinstalls a plugin whenever
 # its commit here differs from the one recorded in the container's Claude config volume.
-pe-ai	PredictiveEcology/AI	e7ae689751316dfe742f31b32d0d659accd0cc41	-	commit
+pe-ai	PredictiveEcology/AI	cf5e1bf12a0477d12fdbf3817b9e5868af8bd648	-	commit
 claude-hud	jarrodwatts/claude-hud	4669accbf2e8530a2dd80bd992787146cc43c987	0.22.0	version
 superpowers	obra/superpowers	22f0b463e7a5e579904dd6211a520321035526f7	7.0.2	version
 message-timestamps	zoharbabin/claude-code-message-timestamps	3ca69cfe8530d4afa772d6615b6543982b0bab1f	1.3.0	version
