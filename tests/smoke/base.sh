@@ -87,7 +87,7 @@ got_caps=$( { getcap -r "${capdirs[@]}" 2>/dev/null || true; } | LC_ALL=C sort)
 check "dnsmasq account locked, no login shell" bash -c 'getent passwd dnsmasq | cut -d: -f7 | grep -Eq "(nologin|false)$"'
 check "no ssh client in base (git uses HTTPS via gh)" bash -c '! command -v ssh'
 
-check "PE/AI on disk at pinned commit" bash -c 'git -C /opt/reference/pe-ai rev-parse HEAD | grep -q "^e7ae689751316dfe742f31b32d0d659accd0cc41$"'
+check "PE/AI on disk at pinned commit (pins.tsv)" bash -c 'pin=$(awk -F"\t" "\$1==\"pe-ai\" {print \$3}" /opt/agent-plugins/pins.tsv); [[ $pin =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C /opt/reference/pe-ai rev-parse HEAD)" = "$pin" ]'
 check "agent-init present"             test -x /usr/local/bin/agent-init.sh
 # The pin is ARG T3_VERSION, which only names the install dir; the update agent bumps it, not this file.
 check "t3 matches its pinned install dir" bash -c 'want=$(readlink /usr/local/bin/t3 | sed -nE "s#^/opt/t3/t3-([0-9][0-9.]*)-linux-x64/t3\$#\1#p"); [ -n "$want" ] && t3 --version 2>/dev/null | grep -qE "(^|[^0-9.])${want//./\\.}([^0-9.]|$)"'
