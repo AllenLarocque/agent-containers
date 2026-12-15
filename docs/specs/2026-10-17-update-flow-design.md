@@ -242,3 +242,25 @@ reached a container either.
   move's commits and changed files, reports any hook, MCP or credential-touching change as a security
   item, and bumps the commit and version columns in the bundle PR. A plugin move is big only through
   the existing criteria.
+
+## Amendment 2026-12-10: the weekly run also warns before Claude logins end
+
+A Claude Code `/login` lasts a fixed ~28 days, however much it is used (code.claude.com/docs/en/authentication),
+so containers logged in together drop together. On 2026-12-10 two did, with no warning. The long-lived
+`claude setup-token` was rejected: it cannot fetch claude.ai connectors (Claude Docs arrives as one),
+and the Artifacts docs require a `/login` session. Both are part of the owner's workflow.
+
+- **Host:** `bin/agent-logins check` reads `claude auth status --text` in every running agent container
+  (compose service `agent`), on the host, and in any container listed in
+  `~/.config/agent-containers/logins-extra`. It writes names, end dates and states (never a token,
+  email or account id) to `<AGENT_MEMORY_DIR>/status/claude-logins.tsv`. `bin/agent-logins install-timer`
+  runs it every Monday at 07:00, before the update agent's 10:00 run. The update agent's container has
+  no Docker access and cannot see other containers' logins, which is why the check runs on the host.
+- **Update agent:** step 1b runs `scripts/login-warnings.sh --body`, which prints a complete issue body
+  when a login ends within 10 days, is logged out or unreadable, or the file is missing or more than 8
+  days old. The agent opens or refreshes one issue, `logins: Claude Code sign-ins ending soon`, posting
+  the body unchanged. A fingerprint line keeps it from re-posting a list the owner has already seen
+  (open or closed). Step 1b does not depend on the update delta and runs before any silent stop.
+- **Trust:** the file sits in the shared memory, which builder agents can write. The script prints only
+  names and dates that match strict patterns, and only counts other lines. A forged file can cause a
+  false reminder, nothing more.
