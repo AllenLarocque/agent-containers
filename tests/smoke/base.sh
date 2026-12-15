@@ -127,6 +127,8 @@ check "plugin code not agent-writable" bash -c '[ "$(stat -c %U /opt/agent-plugi
 check "status line runs the pinned claude-hud" bash -c 'jq -r .statusLine.command /tmp/cc/settings.json | grep -qF /opt/agent-plugins/claude-hud/dist/index.js && [ -f /opt/agent-plugins/claude-hud/dist/index.js ]'
 check "NO hooks in settings"           bash -c 'jq -e "has(\"hooks\") | not" /tmp/cc/settings.json'
 check "default permission mode = bypassPermissions" bash -c 'jq -e ".permissions.defaultMode == \"bypassPermissions\"" /tmp/cc/settings.json'
+check "idle compaction off"             bash -c 'jq -e ".idleCompaction == false" /tmp/cc/settings.json'
+check "auto-compact at 90%"             bash -c 'jq -e ".env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE == \"90\"" /tmp/cc/settings.json'
 check "codex config.toml: managed defaults" bash -c 'c=$(cat /home/agent/.codex/config.toml); for l in "approval_policy = \"never\"" "sandbox_mode = \"danger-full-access\"" "check_for_update_on_startup = false" "[analytics]" "enabled = false"; do grep -qxF "$l" <<<"$c" || exit 1; done'
 # login status loads (and so validates) config.toml: a parse error prints "Error loading configuration".
 check "codex accepts that config.toml"  bash -c 'codex login status 2>&1 | grep -q "Not logged in"'
