@@ -9,8 +9,8 @@ ARG UV_VERSION=0.12.19
 # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the release asset ...tar.gz.sha256 (a mismatch fails the build).
 ARG UV_SHA256=23bf5552d220e0842b65c862097b2ebaeba0064b74eda5e565e77fd25969d8c8
 # T3 Code server (MIT; spec §13.1), pinned: sha256 of t3-<ver>-linux-x64.tar.gz from the release's SHA256SUMS.
-ARG T3_VERSION=0.1.15
-ARG T3_SHA256=ea80913cdfb6c823614cac110dc86b32dc7a9fb3369cedacea029ef08414e7a4
+ARG T3_VERSION=0.1.17
+ARG T3_SHA256=bf4f5fb427ccc44d980f67884252febc8f34f5902ac07734c1cac2b2b33f332e
 # T3 client/server protocol number: the update agent bumps it when T3's protocol changes, and
 # `agent-up update` compares it to decide re-pairing. 2 = the 0.1.0 protocol; 1 was 0.0.x.
 ENV T3_PROTOCOL=2
