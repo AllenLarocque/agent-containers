@@ -4,7 +4,10 @@ FROM rocker/r-ver:4.5.3@sha256:c3f39b365d1077fe24f8e9ab2742e352b6d3950897f51af16
 LABEL org.opencontainers.image.source="https://github.com/AllenLarocque/agent-containers" \
       org.opencontainers.image.description="spades-base: SpaDES agent container base (R, geospatial libs, egress firewall; Claude Code and Codex install at container start)"
 
-ARG TZ=America/Los_Angeles
+# Local time: British Columbia, permanently UTC-7 (no more clock changes). tzdata 2026a still has
+# America/Vancouver switching between PST and PDT, so use the fixed zone Etc/GMT+7 (POSIX sign is
+# inverted: GMT+7 means UTC-7; `date` prints "-07"). Switch to America/Vancouver once tzdata has BC's change.
+ARG TZ=Etc/GMT+7
 ARG UV_VERSION=0.12.19
 # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the release asset ...tar.gz.sha256 (a mismatch fails the build).
 ARG UV_SHA256=23bf5552d220e0842b65c862097b2ebaeba0064b74eda5e565e77fd25969d8c8
