@@ -1,6 +1,7 @@
 """A tiny Zotero Web API + WebDAV server on 127.0.0.1, for tests of zotero-papers and zotero-mcp. Prints its port.
 Library: 120 items (so it takes two pages). AAAA0000: one good PDF. AAAA0001: its file is missing from WebDAV. AAAA0002: the file is
-no PDF. AAAA0003: a linked file only. AAAA0004: a note. The rest: no file, except AAAA0005 to AAAA0009 (good PDFs).
+no PDF. AAAA0003: a linked file only. AAAA0004: a note. AAAA0010: a damaged zip.
+AAAA0011: a file cut short. The rest: no file, except AAAA0005 to AAAA0009 (good PDFs). With /broken/ for /dav/, WebDAV answers 500.
 Every request that is not a GET, and every request without the right login, is refused; --log FILE records method and path."""
 import base64, hashlib, io, json, sys, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,7 +32,7 @@ def attachment(n):
 
 
 ITEMS = [item(n) for n in range(120)]
-ATTACHMENTS = [attachment(n) for n in (0, 1, 2, 3, 5, 6, 7, 8, 9)]
+ATTACHMENTS = [attachment(n) for n in (0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11)]
 COLLECTIONS = [{"key": "CCCC0001", "version": 1, "data": {"key": "CCCC0001", "name": "Forest", "parentCollection": False}},
                {"key": "CCCC0002", "version": 1, "data": {"key": "CCCC0002", "name": "Fire", "parentCollection": "CCCC0001"}}]
 
@@ -53,16 +54,19 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(f"{self.command} {url.path}\n")
         if self.command != "GET":
             return self.send(403, b"Write access denied", "text/plain")
+        if url.path.startswith("/broken/"):
+            return self.send(500, b"no", "text/plain")
         if url.path.startswith("/dav/zotero/"):
             if self.headers.get("Authorization") != AUTH:
                 return self.send(401, b"no", "text/plain")
             n = url.path.removeprefix("/dav/zotero/BBBB").removesuffix(".zip")
-            if not n.isdigit() or int(n) not in (*GOOD, 2):
+            if not n.isdigit() or int(n) not in (*GOOD, 2, 10, 11):
                 return self.send(404, b"no", "text/plain")
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as z:
-                z.writestr(f"p{int(n)}.pdf", b"<html>sign in</html>" if int(n) == 2 else PDF)
-            return self.send(200, buf.getvalue(), "application/zip")
+                z.writestr(f"p{int(n)}.pdf", {2: b"<html>sign in</html>", 11: PDF[:12]}.get(int(n), PDF))
+            body = buf.getvalue()
+            return self.send(200, body.replace(b"%fake", b"%fxke") if int(n) == 10 else body, "application/zip")
         if "test-key" not in (self.headers.get("Authorization") or "") + (self.headers.get("Zotero-API-Key") or ""):
             return self.send(403, b"Forbidden", "text/plain")
         q = {k: v[0] for k, v in parse_qs(url.query).items()}

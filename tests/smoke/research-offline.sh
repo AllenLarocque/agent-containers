@@ -279,22 +279,38 @@ zenv() { env "${zlog[@]}" ZOTERO_API_URL="$zurl" ZOTERO_WEBDAV_URL="$zurl/dav/zo
 zotero_index() {   # both pages, a cell with a tab, no note text, the linked file counted apart
   zenv zotero-papers index || return 1
   [ "$(wc -l < "$zp/share/index/items.tsv")" = 121 ] && [ "$(awk -F'\t' 'NF != 12' "$zp/share/index/items.tsv" | wc -l)" = 0 ] || return 1
-  jq -e '.items == 120 and .pdfs == 8 and .linked_pdfs_not_stored_in_zotero == 1' "$zp/share/index/index.json" || return 1
+  jq -e '.items == 120 and .pdfs == 10 and .linked_pdfs_not_stored_in_zotero == 1' "$zp/share/index/index.json" || return 1
   grep -q $'^AAAA0005\t.*\tForest/Fire\tBBBB0005\t' "$zp/share/index/items.tsv" || return 1
   if grep -r "PRIVATE NOTE" "$zp/share"; then return 1; fi
 }
 zotero_next() {   # stops at N; a processed paper goes and is never fetched again; bad papers are listed, not fatal
   local f="$zp/share/files"
   zenv zotero-papers next 3 && [ "$(ls "$f" | grep -c '^AAAA')" = 3 ] && [ -f "$f/AAAA0009/BBBB0009.pdf" ] || return 1
-  jq -e '.zotero_key == "AAAA0009" and .files[0].matches_zotero_md5' "$f/AAAA0009/metadata.json" || return 1
+  jq -e '.zotero_key == "AAAA0009" and (.files[0].sha256 | length) == 64' "$f/AAAA0009/metadata.json" || return 1
   printf 'key\nAAAA0009\n' > "$zp/done.tsv"
   zenv zotero-papers next 50 && [ ! -e "$f/AAAA0009" ] && [ "$(ls "$f" | grep -c '^AAAA')" = 5 ] || return 1
+  grep -q '^AAAA0010.*CRC' "$f/failed.tsv" && grep -q '^AAAA0011.*checksum' "$f/failed.tsv" || return 1
   grep -q '^AAAA0001.*not found' "$f/failed.tsv" && grep -q '^AAAA0002.*not a PDF' "$f/failed.tsv" || return 1
-  zenv zotero-papers status | tee /dev/stderr | grep -q 'done 1, waiting in files/ 5, failed 2, left 0'
+  zenv zotero-papers status | tee /dev/stderr | grep -q 'done 1, waiting in files/ 5, failed 4, left 0'
 }
-zotero_bad_login() {   # a refused login stops the run and marks no paper as failed
-  local out; if out=$(zenv env ZOTERO_WEBDAV_PASSWORD=wrong ZOTERO_DONE=/nonexistent zotero-papers next 50 --keys - <<< AAAA0009 2>&1); then echo "$out"; return 1; fi
-  echo "$out"; grep -q 'stopped, nothing recorded for AAAA0009' <<< "$out" && ! grep -q AAAA0009 "$zp/share/files/failed.tsv"
+zotero_retries() {   # a failed paper is left alone for a week, unless its files change in Zotero
+  local f="$zp/share/files/failed.tsv" n; asked() { grep -c "BBBB0001.zip" "$zp/log"; }
+  n=$(asked); zenv zotero-papers next 50 && [ "$(asked)" = "$n" ] || return 1
+  sed -i $'/^AAAA0001/s/\tBBBB0001$/\tBBBBOLD1/' "$f"; zenv zotero-papers next 50 && [ "$(asked)" = $((n + 1)) ] || return 1
+  sed -i '/^AAAA0001/s/20[0-9][0-9]-/2001-/' "$f"; zenv zotero-papers next 50 && [ "$(asked)" = $((n + 2)) ]
+}
+zotero_stops() {   # a refused login or a broken server stops the run, records no paper, and status says so
+  local out d; d=$(mktemp -d); cp -r "$zp/share/index" "$d/"
+  if out=$(zenv env ZOTERO_SHARE="$d" ZOTERO_WEBDAV_PASSWORD=wrong zotero-papers next 50 2>&1); then echo "$out"; return 1; fi
+  echo "$out"; grep -q 'refuses the login' <<< "$out" || return 1
+  if out=$(zenv env ZOTERO_SHARE="$d" ZOTERO_WEBDAV_URL="$zurl/broken/zotero/" zotero-papers next 50 2>&1); then echo "$out"; return 1; fi
+  echo "$out"; grep -q 'three server or network errors' <<< "$out" && [ ! -e "$d/files/failed.tsv" ] || return 1
+  out=$(zenv env ZOTERO_SHARE="$d" zotero-papers status); echo "$out"; grep -q 'last run: .*FAILED: .*three server' <<< "$out"
+}
+zotero_two_runs() {   # the second waits for the first, so nothing is fetched twice or lost
+  local d a b; d=$(mktemp -d); cp -r "$zp/share/index" "$d/"
+  zenv env ZOTERO_SHARE="$d" zotero-papers next 50 & a=$!; zenv env ZOTERO_SHARE="$d" zotero-papers next 50 & b=$!
+  wait "$a" && wait "$b" && [ "$(ls "$d/files" | grep -c '^AAAA')" = 5 ]
 }
 zotero_only_reads() { [ -s "$zp/log" ] && ! grep -v '^GET ' "$zp/log"; }
 zotero_mcp_registered() {   # with the login in the environment only; the registered server starts offline; no value is written down
@@ -316,13 +332,16 @@ async def main():
         print(await c.call_tool("zotero_search_items", {"query": "Paper"}))
 asyncio.run(asyncio.wait_for(main(), 90))
 PY
-  cat "$zp/tools"; grep -qx zotero_find_duplicates "$zp/tools" && grep -qx zotero_get_item_metadata "$zp/tools" && grep -q "Paper" "$zp/tools"
+  cat "$zp/tools"; grep -qx zotero_find_duplicates "$zp/tools" && grep -qx zotero_get_item_metadata "$zp/tools" && grep -q AAAA0119 "$zp/tools"
 }
 zotero_mcp_not_elsewhere() {   # no Zotero login, no server; and it goes away when the login does
-  local d="$zp/n"; mkdir -p "$d"; cp "$zp/c/.claude.json" "$d/"
+  local d="$zp/n"; mkdir -p "$d"; cp "$zp/c/.claude.json" "$zp/c/config.toml" "$d/"
   CLAUDE_CONFIG_DIR="$d" node /usr/local/lib/agent/configure-claude-settings.js "$(command -v node)" || return 1
   CODEX_HOME="$d" node /usr/local/lib/agent/configure-codex-config.js || return 1
-  ! grep -q zotero "$d/.claude.json" "$d/config.toml"
+  if grep zotero "$d/.claude.json" "$d/config.toml"; then return 1; fi
+  printf '{"mcpServers": {"zotero": {"command": "mine"}}}' > "$d/.claude.json"   # the user's own server stays
+  zenv env CLAUDE_CONFIG_DIR="$d" node /usr/local/lib/agent/configure-claude-settings.js "$(command -v node)" || return 1
+  jq -e '.mcpServers.zotero.command == "mine"' "$d/.claude.json"
 }
 
 check "MANIFEST lists exactly the specs"            manifest_exact
@@ -357,7 +376,9 @@ check "paper-search NOT registered for builders"                    paper_search
 check "unreadable .claude.json: kept, settings still written"       broken_claude_json_kept
 check "zotero-papers index"                                         zotero_index
 check "zotero-papers next: limit, done, failed"                     zotero_next
-check "zotero-papers: a refused login stops the run"                zotero_bad_login
+check "zotero-papers: when a failed paper is tried again"           zotero_retries
+check "zotero-papers: a refused login or a broken server stops it"  zotero_stops
+check "zotero-papers: two runs at once"                             zotero_two_runs
 check "zotero-mcp: registered with the login, serves, writes no value down" zotero_mcp_registered
 check "zotero-mcp: not registered without the login"                zotero_mcp_not_elsewhere
 check "only GET requests were made"                                 zotero_only_reads

@@ -128,9 +128,10 @@ try {
   const servers = claudeJson.mcpServers || {};
   const wanted = Boolean(process.env.ZOTERO_API_KEY) && fs.existsSync(ZOTERO_MCP);
   const had = Object.prototype.hasOwnProperty.call(servers, 'zotero');
-  if (wanted) servers.zotero = { type: 'stdio', command: ZOTERO_MCP, args: ['serve'], env: { ZOTERO_MCP_TOOLSETS: 'duplicates', ZOTERO_NO_CLAUDE: 'true' } };
-  else if (had && servers.zotero.command === ZOTERO_MCP) delete servers.zotero;   // never a server the user added
-  if (wanted || had) {
+  const ours = !had || servers.zotero.command === ZOTERO_MCP;   // never touch a server the user added
+  if (wanted && ours) servers.zotero = { type: 'stdio', command: ZOTERO_MCP, args: ['serve'], env: { ZOTERO_MCP_TOOLSETS: 'duplicates', ZOTERO_NO_CLAUDE: 'true' } };
+  else if (had && ours) delete servers.zotero;
+  if (ours && (wanted || had)) {
     claudeJson.mcpServers = servers;
     const tmp = `${claudeJsonPath}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(claudeJson, null, 2) + '\n', { mode: 0o600 });

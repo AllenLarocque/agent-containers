@@ -16,7 +16,7 @@
 // keys at the top of the file, where TOML always allows them; [analytics] at the end, or into the
 // user's existing [analytics] table). Lines inside multi-line strings are never touched.
 //
-// In zotero_connector (ZOTERO_API_KEY is set) it also adds the zotero MCP server, unless [mcp_servers.zotero] exists. Codex gives
+// In zotero_connector (ZOTERO_API_KEY is set) it also adds the zotero MCP server, unless the user has one; it goes when the login does. Codex gives
 // a server only the variables named in env_vars; the file holds their names, never a value.
 //
 // Usage: node configure-codex-config.js
@@ -94,17 +94,18 @@ function apply(text) {
 
 fs.mkdirSync(codexHome, { recursive: true });
 const before = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
-let after = apply(before);
 const ZOTERO_MCP = '/opt/zotero/venv/bin/zotero-mcp';
-if (process.env.ZOTERO_API_KEY && fs.existsSync(ZOTERO_MCP) && !/^\s*\[\s*mcp_servers\s*\.\s*["']?zotero["']?\s*\]/m.test(after)) {
-  after += `
+const ZOTERO_BLOCK = `
+# Managed by agent-containers: zotero (start)
 [mcp_servers.zotero]
 command = "${ZOTERO_MCP}"
 args = ["serve"]
 env_vars = ["ZOTERO_API_KEY", "ZOTERO_LIBRARY_ID", "ZOTERO_WEBDAV_URL", "ZOTERO_WEBDAV_USERNAME", "ZOTERO_WEBDAV_PASSWORD"]
 env = { ZOTERO_MCP_TOOLSETS = "duplicates", ZOTERO_NO_CLAUDE = "true" }
+# Managed by agent-containers: zotero (end)
 `;
-}
+let after = apply(before.replace(/\n?# Managed by agent-containers: zotero \(start\)\n[\s\S]*?# Managed by agent-containers: zotero \(end\)\n/, ''));
+if (process.env.ZOTERO_API_KEY && fs.existsSync(ZOTERO_MCP) && !/^\s*\[\s*mcp_servers\s*\.\s*["']?zotero["']?\s*\]/m.test(after)) after += ZOTERO_BLOCK;
 if (after !== before) {
   const tmp = `${configPath}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, after);

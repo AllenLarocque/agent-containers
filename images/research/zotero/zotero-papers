@@ -4,11 +4,13 @@
   zotero-papers index        write index/items.tsv, index/attachments.tsv and index/index.json
   zotero-papers next N       remove the papers already processed from files/, then fill it up to N papers
        [--keys FILE]           only these item keys, in this order (one per line; - reads stdin)
-       [--collection NAME]     only items in this collection (its full path or its last part)
+       [--collection NAME]     only items in this collection or one below it (its name, or a path like Forest/Fire)
        [--tag TAG]             only items with this tag
-       [--retry]               also try papers listed in files/failed.tsv again
-       [--accept-missing]      do not stop after 10 failures in a row
-  zotero-papers status       how many papers are waiting, done, failed and left
+       [--retry]               try the papers in files/failed.tsv again now
+  zotero-papers status       how many papers are waiting, done, failed and left, and how the last run ended
+
+A paper whose file is missing or broken is listed in files/failed.tsv, skipped, and tried again after a week, or as soon as its files
+change in Zotero. A refused login stops the run at once, and so do three server or network errors in a row.
 
 It only reads Zotero and the WebDAV storage: zotero-mcp does the talking, with the logins in the environment.
 ZOTERO_SHARE (default /workspace) holds index/ and files/. ZOTERO_DONE (default the paper library's zotero-done.tsv)
@@ -17,6 +19,7 @@ is written by the paper processor: the item key of each finished paper in the fi
 import argparse
 import csv
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -30,12 +33,16 @@ SHARE = Path(os.environ.get("ZOTERO_SHARE") or "/workspace")
 DONE = Path(os.environ.get("ZOTERO_DONE") or "/research/_general/paper-library/zotero-done.tsv")
 INDEX, FILES = SHARE / "index", SHARE / "files"
 FAILED = FILES / "failed.tsv"
+LAST = SHARE / ".last-run"
 ITEM_COLS = ["key", "type", "year", "authors", "title", "journal", "doi", "tags", "collections", "pdfs", "added", "modified"]
 ATT_COLS = ["key", "item", "filename", "link_mode", "content_type", "md5"]
 KEY = re.compile(r"[A-Z0-9]{8}")
-# The paper's own fault, so the next one may still work. Anything else (login, network, server) stops the run.
-PAPER_FAULT = re.compile(r"was not found in WebDAV|not a zip file|contained no files|Unsafe path|file was empty|not a PDF", re.I)
-MAX_IN_A_ROW = 10
+# The paper's own fault. Anything else may be the server or the network.
+PAPER_FAULT = re.compile(r"was not found in WebDAV|zip file|contained no files|Unsafe path|file was empty|not a PDF|checksum"
+                         r"|Bad CRC|magic number|name too long|decompress|compression|encrypted", re.I)
+LOGIN_FAULT = re.compile(r"\b(401|403)\b|Missing ZOTERO_WEBDAV")
+RETRY_AFTER_DAYS = 7
+FAILED_COLS = ["key", "title", "why", "when", "pdfs"]
 csv.field_size_limit(10_000_000)   # a paper can have thousands of authors
 
 
@@ -96,12 +103,12 @@ def cmd_index(_args):
 
     zot = get_web_zotero_client()
     if zot is None:
-        sys.exit("zotero-papers: ZOTERO_API_KEY and ZOTERO_LIBRARY_ID are not set in this container")
+        sys.exit("ZOTERO_API_KEY and ZOTERO_LIBRARY_ID are not set in this container")
     collections = collection_paths(_paginate(zot.collections))
     top = {i["key"]: i for i in _paginate(zot.top)}
     expected = int(zot.num_items())
     if len(top) != expected:
-        sys.exit(f"zotero-papers: got {len(top)} items but Zotero counts {expected}. Did the library change meanwhile? Run it again. The old index is kept.")
+        sys.exit(f"got {len(top)} items but Zotero counts {expected}. Did the library change meanwhile? Run it again. The old index is kept.")
     attachments, pdfs, linked = [], {}, 0
     for a in _paginate(zot.items, itemType="attachment"):
         d = a["data"]
@@ -136,7 +143,7 @@ def cmd_index(_args):
 def load_index():
     rows = read_tsv(INDEX / "items.tsv")
     if not rows:
-        sys.exit(f"zotero-papers: no index in {INDEX}: run zotero-papers index first")
+        sys.exit(f"no index in {INDEX}: run zotero-papers index first")
     return rows
 
 
@@ -145,7 +152,7 @@ def waiting():
 
 
 def fetch(row, attachments):
-    """Save one paper's PDFs as files/<item key>/, all or nothing. Returns None, or why the paper cannot be used."""
+    """Save one paper's PDFs as files/<item key>/, all or nothing. Returns None, or why it failed."""
     from zotero_mcp.client import download_attachment_file
 
     with tempfile.TemporaryDirectory(dir=FILES, prefix=".tmp-") as tmp:
@@ -156,21 +163,27 @@ def fetch(row, attachments):
             att = attachments.get(key, {})
             got = download_attachment_file(key, Path(tmp) / key, att.get("filename") or f"{key}.pdf")
             if got.path is None:
-                why = "; ".join(got.errors) or "no source for the file"
-                if PAPER_FAULT.search(why):
-                    return f"{key}: {why}"
-                sys.exit(f"zotero-papers: stopped, nothing recorded for {row['key']}: {why}")
+                return f"{key}: {'; '.join(got.errors) or 'Missing ZOTERO_WEBDAV_ logins'}"
             data = Path(got.path).read_bytes()
             if b"%PDF" not in data[:1024]:
                 return f"{key}: not a PDF"
+            if att.get("md5") and hashlib.md5(data).hexdigest() != att["md5"]:
+                return f"{key}: the file does not match its checksum in Zotero"
             (ready / f"{key}.pdf").write_bytes(data)
-            saved.append({"key": key, "file": f"{key}.pdf", "original_name": att.get("filename"),
-                          "sha256": hashlib.sha256(data).hexdigest(),
-                          "matches_zotero_md5": hashlib.md5(data).hexdigest() == att["md5"] if att.get("md5") else None})
+            saved.append({"key": key, "file": f"{key}.pdf", "original_name": att.get("filename"), "sha256": hashlib.sha256(data).hexdigest()})
         write_text(ready / "metadata.json", json.dumps({"zotero_key": row["key"], **{c: row[c] for c in ITEM_COLS[1:]},
                                                         "files": saved, "saved": now()}, indent=2, ensure_ascii=False) + "\n")
         ready.rename(FILES / row["key"])
     return None
+
+
+def still_failed(row, failed):
+    """Failed less than a week ago, with the same files as now."""
+    f = failed.get(row["key"])
+    if f is None or f["pdfs"] != row["pdfs"]:
+        return False
+    limit = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=RETRY_AFTER_DAYS)
+    return f["when"] > limit.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def cmd_next(args):
@@ -184,12 +197,12 @@ def cmd_next(args):
             print(f"not in the index: {' '.join(unknown)}")
         rows = [by_key[k] for k in dict.fromkeys(wanted) if k in by_key]
     if args.collection:
-        want = args.collection.casefold()
-        rows = [r for r in rows if any(c.casefold() == want or c.casefold().endswith("/" + want) for c in r["collections"].split("; "))]
+        want = f"/{args.collection.strip('/')}/".casefold()
+        rows = [r for r in rows if any(want in f"/{c}/".casefold() for c in r["collections"].split("; "))]
     if args.tag:
         rows = [r for r in rows if args.tag.casefold() in (t.casefold() for t in r["tags"].split("; "))]
     FILES.mkdir(parents=True, exist_ok=True)
-    for left in FILES.glob(".tmp-*"):   # from a run that was killed
+    for left in FILES.glob(".tmp-*"):   # from a run that was killed (the lock: no other run is going)
         shutil.rmtree(left, ignore_errors=True)
     done = set(read_keys(DONE))
     removed = waiting() & done
@@ -197,34 +210,45 @@ def cmd_next(args):
         shutil.rmtree(FILES / key)
     have = waiting()
     failed = {r["key"]: r for r in read_tsv(FAILED)}
-    queue = [r for r in rows if r["pdfs"] and r["key"] not in done and r["key"] not in have and (args.retry or r["key"] not in failed)]
+    queue = [r for r in rows if r["pdfs"] and r["key"] not in done and r["key"] not in have and (args.retry or not still_failed(r, failed))]
+    queue.sort(key=lambda r: r["key"] in failed)   # new papers before retries
     attachments = {a["key"]: a for a in read_tsv(INDEX / "attachments.tsv")}
-    saved, in_a_row = 0, []
+    worked_before = bool(done or have)
+    saved, new_failures, unsure = 0, 0, []
 
-    def save_failed():
-        write_tsv(FAILED, ["key", "title", "why", "when"], failed.values())
+    def record(rows_and_whys):
+        for r, why in rows_and_whys:
+            failed[r["key"]] = {"key": r["key"], "title": r["title"], "why": why, "when": now(), "pdfs": r["pdfs"]}
+        write_tsv(FAILED, FAILED_COLS, failed.values())
 
-    # Failures are recorded only once something works again: a wrong address makes every paper look missing.
+    if queue and len(have) >= args.n:
+        print(f"already {len(have)} waiting, and N is the total: give a larger N to add papers")
     for row in queue:
         if len(have) + saved >= args.n:
             break
         why = fetch(row, attachments)
         if why is None:
             saved += 1
-            failed.pop(row["key"], None)
+            if failed.pop(row["key"], None):
+                record([])
+        elif LOGIN_FAULT.search(why) and not PAPER_FAULT.search(why):
+            sys.exit(f"stopped, {saved} saved: the storage refuses the login ({why})")
+        elif not PAPER_FAULT.search(why):   # the server, the network, or this one file: three in a row settle it
+            unsure.append((row, why))
+            if len(unsure) == 3:
+                sys.exit(f"stopped, {saved} saved: three server or network errors in a row ({why})")
+            continue
         else:
-            in_a_row.append({"key": row["key"], "title": row["title"], "why": why, "when": now()})
-            if len(in_a_row) >= MAX_IN_A_ROW and not args.accept_missing:
-                sys.exit(f"zotero-papers: stopped after {MAX_IN_A_ROW} failures in a row, not recorded. Last: {why}\n"
-                         "Check the WebDAV address. If these files really are missing, run it again with --accept-missing.")
-            if not args.accept_missing:
-                continue
-        failed.update((f["key"], f) for f in in_a_row)
-        in_a_row = []
-        save_failed()
-    failed.update((f["key"], f) for f in in_a_row)
-    save_failed()
-    print(f"saved {saved}, removed {len(removed)} already processed, waiting now {len(waiting())}, failed so far {len(failed)}")
+            new_failures += 1
+            if new_failures == 10 and not saved and not worked_before:
+                FAILED.unlink(missing_ok=True)
+                sys.exit(f"stopped: the first 10 papers all failed. Is ZOTERO_WEBDAV_URL right? Nothing is recorded ({why})")
+            record([(row, why)])
+        record(unsure)
+        unsure = []
+    if unsure:
+        record(unsure)
+    print(f"saved {saved}, removed {len(removed)} already processed, waiting now {len(waiting())}, on the failed list {len(failed)}")
 
 
 def cmd_status(_args):
@@ -233,6 +257,8 @@ def cmd_status(_args):
     pdf = {r["key"] for r in rows if r["pdfs"]}
     print(f"items {len(rows)}, with a PDF {len(pdf)}: done {len(pdf & done)}, waiting in files/ {len(have - done)}, "
           f"failed {len((pdf & failed) - done)}, left {len(pdf - done - have - failed)}")
+    if LAST.is_file():
+        print(f"last run: {LAST.read_text(encoding='utf-8').strip()}")
 
 
 def count(text):
@@ -253,10 +279,24 @@ def main():
     n.add_argument("--collection")
     n.add_argument("--tag")
     n.add_argument("--retry", action="store_true")
-    n.add_argument("--accept-missing", action="store_true")
     n.set_defaults(run=cmd_next)
     args = p.parse_args()
-    args.run(args)
+    if args.cmd == "status":
+        return args.run(args)
+    SHARE.mkdir(parents=True, exist_ok=True)
+    with open(SHARE / ".lock", "w") as lock:   # one run at a time: a second one waits
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        end = "ok"
+        try:
+            args.run(args)
+        except SystemExit as e:
+            end = f"FAILED: {e.code}"
+            raise SystemExit(f"zotero-papers: {e.code}") from None
+        except BaseException as e:
+            end = f"FAILED: {type(e).__name__}: {cell(e)[:300]}"
+            raise
+        finally:
+            write_text(LAST, f"{now()} {args.cmd}: {end}\n")
 
 
 if __name__ == "__main__":
