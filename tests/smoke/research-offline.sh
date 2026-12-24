@@ -298,7 +298,7 @@ zotero_bad_login() {   # a refused login stops the run and marks no paper as fai
 }
 zotero_only_reads() { [ -s "$zp/log" ] && ! grep -v '^GET ' "$zp/log"; }
 zotero_mcp_registered() {   # with the login in the environment only; the registered server starts offline; no value is written down
-  local f d="$zp/c"; mkdir -p "$d"
+  local d="$zp/c"; mkdir -p "$d"
   zenv env CLAUDE_CONFIG_DIR="$d" node /usr/local/lib/agent/configure-claude-settings.js "$(command -v node)" || return 1
   zenv env CODEX_HOME="$d" node /usr/local/lib/agent/configure-codex-config.js || return 1
   zenv env CODEX_HOME="$d" node /usr/local/lib/agent/configure-codex-config.js || return 1   # twice: added once
