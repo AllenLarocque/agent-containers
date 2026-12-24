@@ -21,9 +21,11 @@ Stop at the end of a batch: step 4 copies the library, so nothing may be writing
    `/research/_general/paper-library/HANDOFF.md` for the agent that takes over: how you run a batch, what each queue file
    is, what is unfinished, and anything that is only in your memory."
 
-2. **Create the config, and pin the image.**
+2. **Create the config, and pin the image.** The first line gets the launcher that knows this container; it must already be
+   on `main`.
 
    ```bash
+   git -C ~/GitHub/agent-containers pull --ff-only      # your agent-containers clone
    agent-up init --profile processor
    agent-up update paper_processor
    ```
@@ -84,7 +86,21 @@ schedule its runs; give each run a limit, because it cannot see how many tokens 
 
 New papers from the research agent or the fetcher appear by themselves: the whole exchange is mounted.
 
+**Before `agent-up update`:** `agent-up busy` notices a working agent, but not an `agent-job` such as a long OCR run. Look with
+`agent-up jobs paper_processor` first. An interrupted run carries on from its queue file.
+
 ## To undo
 
-Stop both containers, copy the library back over the old folder, remove `PAPER_LIBRARY_DIR` from the research config, and
-run `agent-up up research`.
+Set `OLD` and `NEW` as in step 3, then put the library back in the exchange. The previous copy is set aside, not
+overwritten:
+
+```bash
+agent-up stop paper_processor
+agent-up stop research
+mv "$OLD" "$NEW.old-copy"
+mkdir "$OLD"
+cp -a "$NEW/." "$OLD/"
+diff -r --no-dereference "$NEW" "$OLD" && echo SAME
+```
+
+If it prints `SAME`, remove the `PAPER_LIBRARY_DIR` line from the research config and run `agent-up up research`.

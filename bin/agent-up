@@ -323,7 +323,7 @@ CONFEOF
 agent-up: created $cfg (the shared paper processor: no secrets, no 1Password vault)
 Next (docs/runbooks/paper-processor.md):
   1. pin the image: agent-up update $name
-  2. copy the existing paper library, if any, into $lib
+  2. an existing paper library: stop the research container and move it as the runbook says (steps 3 to 5)
   3. agent-up up $name; then log in once: agent-up shell $name -> claude, codex login --device-auth
   4. agent-up pair $name
 FINALEOF
