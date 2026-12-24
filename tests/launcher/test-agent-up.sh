@@ -1878,6 +1878,20 @@ OVR
       bash -c 'docker logs "$1" 2>&1 | grep -q "no GH_TOKEN" && [ -z "$(docker exec -u agent "$1" git config --global user.email 2>/dev/null)" ]' _ "$RID"
   fi
   rdc down -v >/dev/null 2>&1 || true
+  # A Docker host that sets DNS servers explicitly (daemon.json `dns`, as some GitHub runners do; --dns is the same path):
+  # Docker's resolver then asks them from INSIDE the container. The firewall must let Docker, and only Docker, through.
+  DUP="$(docker run --rm "$TEMPLATE_IMAGE" awk '/^nameserver/{print $2; exit}' /etc/resolv.conf)"   # a resolver a container can reach
+  printf 'www.python.org\nwww.rust-lang.org\nwww.cloudflare.com\nwww.mozilla.org\n' > "$T/dns-allow.txt"
+  DVOL=(-v "$ROOT/tests:/tests:ro" -v "$T/dns-allow.txt:/etc/firewall/allowlist.d/50-project.txt:ro")
+  [ "$GH_META_BEHAV" = 0 ] || DVOL+=(-v "$GH_META_ABS:/etc/firewall/github-meta.json:ro")
+  docker network create agentup-dns-test >/dev/null
+  DID="$(docker run -d --network agentup-dns-test --dns "$DUP" --cap-add NET_ADMIN --cap-add NET_RAW "${DVOL[@]}" "$TEMPLATE_IMAGE" sleep infinity)"
+  check "explicit Docker DNS: Docker asks $DUP from inside the container" docker exec "$DID" grep -qF "# ExtServers: [$DUP]" /etc/resolv.conf
+  check "explicit Docker DNS: the firewall starts" docker exec "$DID" sudo /usr/local/bin/init-firewall.sh
+  check "  ...and again (re-run)" docker exec "$DID" sudo /usr/local/bin/init-firewall.sh
+  check "  ...exact rules: that server for uid 0 only" docker exec -u root -e EXPECT_UPSTREAM=127.0.0.11 -e EXPECT_DOCKER_DNS="$DUP" "$DID" bash /tests/firewall/test-firewall.sh
+  check "  ...the agent cannot use it" bash -c 'o=$(docker exec -u agent -e EXPECT_UPSTREAM=127.0.0.11 -e REQUIRE_DOCKER_DNS=1 "$1" bash /tests/firewall/test-agent-egress.sh 2>&1); rc=$?; echo "$o"; [ "$rc" = 0 ] && grep -qF "agent cannot query Docker'"'"'s DNS server $2 (UDP)" <<<"$o"' _ "$DID" "$DUP"
+  docker rm -f "$DID" >/dev/null 2>&1 || true; docker network rm agentup-dns-test >/dev/null 2>&1 || true
 else
   echo "SKIP: behavioural sandbox checks (set TEMPLATE_IMAGE to a built image; CI does)"
 fi

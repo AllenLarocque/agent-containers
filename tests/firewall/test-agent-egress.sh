@@ -33,6 +33,12 @@ answers @"$EXPECT_UPSTREAM" example.com A >/dev/null && bad "agent queried the u
 answers +tcp @"$EXPECT_UPSTREAM" example.com A >/dev/null && bad "agent queried the upstream $EXPECT_UPSTREAM directly (TCP)" \
   || ok "agent cannot query the upstream $EXPECT_UPSTREAM (TCP)"
 
+# The servers Docker itself forwards to from in here (only where the Docker host sets them): Docker's alone.
+for ip in $(cat /run/firewall-docker-dns 2>/dev/null); do
+  answers @"$ip" example.com A >/dev/null && bad "agent queried Docker's DNS server $ip (UDP)" || ok "agent cannot query Docker's DNS server $ip (UDP)"
+  answers +tcp @"$ip" example.com A >/dev/null && bad "agent queried Docker's DNS server $ip (TCP)" || ok "agent cannot query Docker's DNS server $ip (TCP)"
+done
+
 # --- I1: dnsmasq forwards ONLY allowlisted names ---
 answers @127.0.0.1 api.github.com A >/dev/null && ok "dnsmasq answers api.github.com" || bad "dnsmasq gives no answer for api.github.com"
 answers @127.0.0.1 github.com A >/dev/null && ok "dnsmasq answers github.com" || bad "dnsmasq gives no answer for github.com"
