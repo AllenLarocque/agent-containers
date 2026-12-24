@@ -199,9 +199,9 @@ noleft(){ local f; for f in "$CFGROOT"/.init.*; do [ -e "$f" ] && return 1; done
 refuses "refusal: missing dir (again)" 'project directory not found' au init "$T/nope"
 refuses "refusal: research with a project dir (again)" 'takes no project directory' au init "$P" --profile research --name zz
 refuses "refusal: a builder named research" "'research' is reserved" au init "$P" --name research
-refuses "refusal: an unknown profile" 'builder, research, processor or fetcher' au init "$P" --profile foo --name zz
+refuses "refusal: an unknown profile" 'builder, research, processor, connector or fetcher' au init "$P" --profile foo --name zz
 refuses "refusal: unknown image (again)" 'base, gis or bio' au init "$P" --image foo --name zz
-refuses "refusal: a builder with --image research" 'research container and the paper processor only' au init "$P" --image research --name zz
+refuses "refusal: a builder with --image research" 'research container, the paper processor and the Zotero connector only' au init "$P" --image research --name zz
 refuses "--image foo still refused" '--image must be' au init "$P" --image foo --name zz
 check "no .init.* leftovers after refusals and successes" noleft
 check "no config dir for refused inits" test ! -e "$CFGROOT/zz"
@@ -226,8 +226,8 @@ refuses "up refuses the old placeholder spelling too" 'not pinned to a real dige
 sed -i "s/REPLACE_WITH_DIGEST_FROM_digests.md/$H64/" "$CFG/compose.yaml"
 cp "$CFG/compose.yaml" "$T/compose-img.bak"
 sed -i -E "s|^( *image: *).*|\\1ghcr.io/allenlarocque/spades-research@sha256:$H64|" "$CFG/compose.yaml"
-refuses "up refuses a builder pinned to spades-research" 'spades-research is for the research container and the paper processor only' au up "$NAME"
-refuses "config refuses a builder pinned to spades-research" 'spades-research is for the research container and the paper processor only' au config "$NAME"
+refuses "up refuses a builder pinned to spades-research" 'spades-research is for the research container, the paper processor and the Zotero connector only' au up "$NAME"
+refuses "config refuses a builder pinned to spades-research" 'spades-research is for the research container, the paper processor and the Zotero connector only' au config "$NAME"
 cp "$T/compose-img.bak" "$CFG/compose.yaml"
 TOK=""; : > "$OPLOG"; : > "$DLOG"
 check "up with no token: reads the project's own service-account item and starts" au up "$NAME"
@@ -2932,6 +2932,71 @@ if docker compose version >/dev/null 2>&1; then
     jq -e --arg rd "$QRD" --arg lib "$QLIB" --arg t "$QT" '.services.agent as $a | ($a.volumes | map({(.target): .}) | add) as $v
       | $v["/research"].source == $rd and $v["/research"].read_only and $v[$t].source == $lib and (($v[$t].read_only // false) | not)
       and $v["/etc/firewall/allowlist.d/50-project.txt"].read_only and $a.working_dir == $t and $a.environment.T3_PROJECT_DIR == $t' <<<"$QJ"
+fi
+
+# ---- connector profile: the ONE Zotero connector, and the Zotero share in the other two (continues the processor section's configs)
+ZC="$QR/zotero_connector"; ZD="$T/pshared/zotero-share"; ZO="$ZC/.generated/research.yaml"; ZMEM="$T/pshared/memory"; mkdir -p "$ZMEM"
+zfail(){ local k="$1" v="$2" d="$3" w="$4" old; old="$(sed -n "s/^$k=//p" "$ZC/project.conf")"; qset zotero_connector "$k" "$v"; refuses "$d" "$w" qau up zotero_connector; qset zotero_connector "$k" "$old"; }
+refuses "init --profile connector refuses a project directory" 'takes no project directory' qau init "$P" --profile connector
+refuses "init --profile connector refuses another name" "always named 'zotero_connector'" qau init --profile connector --name foo
+refuses "init --profile connector refuses another image" 'must be research' qau init --profile connector --image gis
+refuses "init: a builder named zotero_connector is refused" "'zotero_connector' is reserved" qau init "$P" --name zotero_connector
+rm -rf "$H/agent-memory"; check "init --profile connector" qau init --profile connector
+check "  ...and the shared memory folder when there is none" test -d "$H/agent-memory/.git"
+check "  ...the share beside the exchange, created; the processor's library" \
+  bash -c 'grep -qx "ZOTERO_DIR=$2" "$1" && [ -d "$2" ] && grep -qx "PAPER_LIBRARY_DIR=$3" "$1"' _ "$ZC/project.conf" "$ZD" "$QLIB"
+check "  ...project.env holds only op:// references to its own vault, five of them" \
+  bash -c '[ "$(grep -c "^ZOTERO_[A-Z_]*=op://agent-zotero_connector/" "$1")" = 5 ] && [ "$(grep -vc "^#" "$1")" = 5 ]' _ "$ZC/project.env"
+check "  ...the allowlist adds Zotero and Koofr" bash -c 'grep -qx api.zotero.org "$1" && grep -qx app.koofr.net "$1"' _ "$ZC/allowlist"
+refuses "init --profile connector never overwrites" 'already exists' qau init --profile connector
+sed -i "s/REPLACE_WITH_DIGEST/$H64/" "$ZC/compose.yaml"; qset zotero_connector AGENT_MEMORY_DIR "$ZMEM"
+: > "$DLOG"; : > "$OPLOG"; QOWN=(OP_SERVICE_ACCOUNT_TOKEN=sat-zotero)
+check "up zotero_connector" qau up zotero_connector
+check "  ...through op run with its project.env" grep -q "run --env-file $ZC/project.env -- docker compose .* -p zotero_connector up -d" "$OPLOG"
+check "  ...the share is its working folder, read-write" test "$(mnt "$ZO" "$ZD" /workspace)" = rw
+check "  ...the paper library is read-only" test "$(mnt "$ZO" "$QLIB" "$QT")" = ro
+check "  ...it does not see the research exchange" bash -c '! grep -qF "source: \"$2\"" "$1"' _ "$ZO" "$QRD"
+check "  ...index/ and files/ exist" test -d "$ZD/index" -a -d "$ZD/files"
+check "  ...its own instructions" cmp -s "$ZC/.generated/agent-instructions.md" "$RI/connector.md"
+check "  ...the login names are passed through, no values" bash -c '[ "$(grep -c "^      - ZOTERO_" "$1")" = 5 ] && ! grep -rq "op://" "$2"' _ "$ZC/.generated/env-passthrough.yaml" "$ZC/.generated"
+for k in RESEARCH RSTUDIO SHARED_INPUTS FTP_HOSTS GOOGLE_DRIVE; do
+  qset zotero_connector "$k" 1; refuses "up zotero_connector refuses $k" "$k in .*not used by the Zotero connector" qau up zotero_connector; qset zotero_connector "$k"
+done
+for v in "$QRD/_general" "$T/pshared" "$QLIB/x" "$QR" "$ZMEM"; do
+  mkdir -p "$v"; zfail ZOTERO_DIR "$v" "up zotero_connector refuses the share at ${v#"$T"/}" overlaps
+done
+rmdir "$QLIB/x"
+zfail ZOTERO_DIR "$T/nozot" "up zotero_connector refuses a missing share" 'ZOTERO_DIR not found'
+zfail ZOTERO_DIR rel "up zotero_connector refuses a relative share" 'absolute path'
+zfail ZOTERO_DIR "" "up zotero_connector needs ZOTERO_DIR" 'is not set'
+zfail AGENT_MEMORY_DIR "$T/nomem" "up zotero_connector refuses a missing memory folder" 'AGENT_MEMORY_DIR directory not found'
+zfail AGENT_MEMORY_DIR "$QR" "up zotero_connector refuses the config root as memory" 'overlaps the config root'
+cp "$ZC/project.env" "$T/zenv"; echo ZOTERO_API_KEY=plain >> "$ZC/project.env"
+refuses "up zotero_connector refuses a pasted key" 'only KEY=op://' qau up zotero_connector; cp "$T/zenv" "$ZC/project.env"
+rmdir "$ZD/files"; ln -s /etc "$ZD/files"; refuses "up zotero_connector refuses a symlink in place of files/" 'is a symlink' qau up zotero_connector
+qset paper_processor ZOTERO_DIR "$ZD"
+refuses "up paper_processor refuses it too" 'is a symlink' qau up paper_processor; rm "$ZD/files"
+QOWN=()
+check "up paper_processor with ZOTERO_DIR" qau up paper_processor
+check "  ...index/ and files/ read-only, never the whole share" bash -c '[ "$1$2$3" = roronone ]' _ "$(mnt "$QO" "$ZD/index" /zotero/index)" "$(mnt "$QO" "$ZD/files" /zotero/files)" "$(mnt "$QO" "$ZD" /workspace)"
+check "  ...the Zotero instructions are added" grep -qxF "## Papers from Zotero" "$QCFG/.generated/agent-instructions.md"
+check "  ...still no login names" grep -qx "    environment: \[\]" "$QCFG/.generated/env-passthrough.yaml"
+qset research ZOTERO_DIR "$ZD"
+check "up research with ZOTERO_DIR" qau up research
+check "  ...the index only, read-only" bash -c '[ "$1" = ro ] && ! grep -q "/zotero/files" "$2"' _ "$(mnt "$QR/research/.generated/research.yaml" "$ZD/index" /zotero/index)" "$QR/research/.generated/research.yaml"
+check "  ...the Zotero instructions are added" grep -q "Zotero library" "$QR/research/.generated/agent-instructions.md"
+mkdir -p "$T/zot2"; qset research ZOTERO_DIR "$T/zot2"
+check "a different share in the two configs is a warning" bash -c 'grep -q "WARNING: ZOTERO_DIR differs" <<<"$1"' _ "$(qau up research 2>&1)"
+qset research ZOTERO_DIR
+check "stop zotero_connector" qau stop zotero_connector
+sed -i 's/^PROFILE=.*/PROFILE=processor/' "$ZC/project.conf"; refuses "the name zotero_connector is reserved" 'PROFILE=processor|reserved' qau stop zotero_connector
+sed -i 's/^PROFILE=.*/PROFILE=connector/' "$ZC/project.conf"
+if docker compose version >/dev/null 2>&1; then
+  ZJ="$(AMBIENT=(AGENT_CONTAINERS_CONFIG="$QR"); cd "$T" && aureal config zotero_connector --format json)"
+  check "rendered (connector): share rw, library ro, memory rw, allowlist ro" \
+    jq -e --arg z "$ZD" --arg lib "$QLIB" --arg m "$ZMEM" --arg t "$QT" '.services.agent as $a | ($a.volumes | map({(.target): .}) | add) as $v
+      | $v["/workspace"].source == $z and (($v["/workspace"].read_only // false) | not) and $v[$t].source == $lib and $v[$t].read_only
+      and $v["/opt/memory"].source == $m and $v["/etc/firewall/allowlist.d/50-project.txt"].read_only and $a.working_dir == "/workspace"' <<<"$ZJ"
 fi
 
 # ---- END OF SECTIONS (later tasks insert above this line)

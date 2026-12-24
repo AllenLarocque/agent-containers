@@ -19,6 +19,10 @@ RUN /opt/paper-tools/src/install.sh /opt/paper-tools/src
 # install-grobid.sh appends to the MANIFEST that install.sh writes, so it runs after it.
 ARG GROBID_IMAGE
 RUN /opt/paper-tools/src/install-grobid.sh "$GROBID_IMAGE"
+# zotero-mcp and zotero-papers, for zotero_connector (docs/specs/2026-12-23-zotero-and-paper-processor-design.md). Without the Zotero
+# login, which only that container has, they do nothing.
+COPY zotero/ /opt/zotero/src/
+RUN /opt/zotero/src/install.sh /opt/zotero/src
 # Claude Code managed settings (Linux path; no user or project setting overrides them): deny the
 # paper-search Sci-Hub tools, the same list images/base/configure-claude-settings.js writes (the
 # offline smoke checks both). Root-owned, so the agent cannot edit it or add a managed-settings.d
