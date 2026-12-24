@@ -1,0 +1,48 @@
+# agent-containers: the ZOTERO CONNECTOR's compose file (PROFILE=connector;
+# docs/specs/2026-12-23-zotero-and-paper-processor-design.md). `agent-up init --profile connector` copies it to
+# ~/.config/agent-containers/zotero_connector/compose.yaml. Owner-edited; started only by `agent-up up zotero_connector`.
+# Its agent manages the Zotero library. The Zotero and WebDAV logins come from 1Password (project.env). No GitHub token, no
+# project folder. The generated .generated/research.yaml adds: the read-only agent instructions, the Zotero share read-write at
+# /workspace, and the paper library READ-ONLY at /research/_general/paper-library.
+name: ${PROJECT:?set PROJECT in project.conf}
+services:
+  agent:
+    image: ghcr.io/allenlarocque/spades-research@sha256:REPLACE_WITH_DIGEST
+    user: "1000:1000"
+    working_dir: /workspace                # the Zotero share (ZOTERO_DIR), added by .generated/research.yaml
+    init: true
+    cap_add: [NET_ADMIN, NET_RAW]          # firewall
+    mem_limit: 16g                         # state it explicitly; memory gates must read the cgroup limit
+    environment:
+      CLAUDE_CONFIG_DIR: /home/agent/.claude
+      # Claude Docs (the Artifact tools). Do NOT also set CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: any value removes them.
+      CLAUDE_CODE_ARTIFACT: "1"
+    volumes:
+      - claude-config:/home/agent/.claude   # Claude subscription login (spec §12), own volume
+      - codex-config:/home/agent/.codex     # Codex: ChatGPT login, own volume
+      - npm-cache:/home/agent/.npm          # own npm cache, not shared with builders
+      - rlib:/home/agent/.local/share/R     # own R library
+      - t3:/home/agent/.t3                # T3 Code: threads, pairings, server log
+      - type: bind                         # allowlist: owner-maintained in THIS config dir (the base list covers the agents)
+        source: ./allowlist
+        target: /etc/firewall/allowlist.d/50-project.txt
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind                         # shared agent memory (rw, as in the builders)
+        source: ${AGENT_MEMORY_DIR:?set AGENT_MEMORY_DIR in project.conf}
+        target: /opt/memory
+        bind: {create_host_path: false}
+    # Firewall first (allowlist mode: no research switch), then agent-init, then the T3 server.
+    command: ["/usr/local/bin/agent-entrypoint"]
+    ports: ["127.0.0.1:${T3_PORT:?set T3_PORT in project.conf}:3773"]
+volumes:
+  claude-config:
+    name: claude-${PROJECT}
+  codex-config:
+    name: codex-${PROJECT}
+  npm-cache:
+    name: npm-cache-${PROJECT}
+  rlib:
+    name: rlib-${PROJECT}
+  t3:
+    name: t3-${PROJECT}

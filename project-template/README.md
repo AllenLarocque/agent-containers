@@ -321,7 +321,7 @@ agent-up pair research                    # T3 Code for the research container (
 ```
 
 The research container runs the `spades-research` image: `spades-gis` plus a PDF-tool installer.
-The PDF tools come in stage 2; none are installed yet, so the agent reads PDFs with its built-in reader. Only the research container and the paper processor may use it (`IMAGE=research`); builders are refused.
+The PDF tools come in stage 2; none are installed yet, so the agent reads PDFs with its built-in reader. Only the research container, the paper processor and the Zotero connector may use it (`IMAGE=research`); builders are refused.
 `agent-up init --profile research` sets this by default.
 
 **Migrating an existing research config.** In this order:
@@ -426,6 +426,14 @@ memory. The research exchange is mounted read-only; the library (`PAPER_LIBRARY_
 Set `PAPER_LIBRARY_DIR` in the research container's `project.conf` too, and it sees the library read-only at the same
 path. Setup, moving an existing library, and daily use:
 [docs/runbooks/paper-processor.md](../docs/runbooks/paper-processor.md).
+
+## Zotero connector
+
+One shared container, `zotero_connector` (`agent-up init --profile connector`), whose agent looks after the Zotero library with
+`zotero-mcp` and hands its papers to the paper processor. It runs `spades-research` behind the builders' allowlist plus Zotero and
+the WebDAV storage. Its logins come from 1Password; it has no GitHub token. It works in `ZOTERO_DIR`; set the same `ZOTERO_DIR` in the
+paper processor's and the research container's `project.conf` to give them its index (and the processor its PDFs), read-only. Setup and daily use:
+[docs/runbooks/zotero-connector.md](../docs/runbooks/zotero-connector.md).
 
 ## Paper fetcher
 

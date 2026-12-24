@@ -17,6 +17,7 @@ usage:
   agent-up init --profile research [--image research|base|gis|bio]  the ONE shared research container (default: research)
   agent-up init --profile fetcher        the ONE shared paper fetcher (a sandboxed browser; no agent, no secrets)
   agent-up init --profile processor      the ONE shared paper processor (reads papers, writes the paper library; no secrets)
+  agent-up init --profile connector      the ONE Zotero connector (its agent manages the Zotero library; logins from 1Password)
   agent-up up <project>                  resolve secrets with `op run`, (re)create the container
                                          (OP_SERVICE_ACCOUNT_TOKEN unset: reads the project's token from the Personal vault)
                                          (research, processor, fetcher: no secrets, no `op run`)
@@ -73,7 +74,7 @@ cmd_init(){
       image="${image:-gis}"
       case "$image" in
         base|gis|bio) ;;
-        research) die "--image research is for the research container and the paper processor only (agent-up init --profile research|processor)" ;;
+        research) die "--image research is for the research container, the paper processor and the Zotero connector only (agent-up init --profile research|processor|connector)" ;;
         fetcher) die "--image fetcher is for the fetcher container only (agent-up init --profile fetcher)" ;;
         *) die "--image must be base, gis or bio (got: $image)" ;;
       esac ;;
@@ -83,7 +84,8 @@ cmd_init(){
       init_research "$dir" "$name" "$image"; return ;;
     fetcher) init_fetcher "$dir" "$name" "$image"; return ;;
     processor) init_processor "$dir" "$name" "$image"; return ;;
-    *) die "--profile must be builder, research, processor or fetcher (got: $profile)" ;;
+    connector) init_connector "$dir" "$name" "$image"; return ;;
+    *) die "--profile must be builder, research, processor, connector or fetcher (got: $profile)" ;;
   esac
   [ -n "$dir" ] || usage
   [ -d "$dir" ] || die "project directory not found: $dir"
@@ -93,6 +95,7 @@ cmd_init(){
   [ "$name" != research ] || die "'research' is reserved for the shared research container; pass --name"
   [ "$name" != fetcher ] || die "'fetcher' is reserved for the shared paper fetcher; pass --name"
   [ "$name" != "$PROCESSOR" ] || die "'$PROCESSOR' is reserved for the shared paper processor; pass --name"
+  [ "$name" != "$CONNECTOR" ] || die "'$CONNECTOR' is reserved for the Zotero connector; pass --name"
   local cfg="$CFG_ROOT/$name"
   { [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; } || die "config already exists: $cfg (edit it there; init never overwrites)"
 
@@ -213,6 +216,8 @@ T3_CONNECT=0
 # The paper library (written by paper_processor), mounted READ-ONLY at /research/_general/paper-library: the processor's
 # PAPER_LIBRARY_DIR. Unset = no mount. Copy an existing library there first (docs/runbooks/paper-processor.md).
 #PAPER_LIBRARY_DIR=
+# The Zotero share (written by zotero_connector): its index/ is mounted READ-ONLY at /zotero/index. Unset = no mount.
+#ZOTERO_DIR=
 CONFEOF
   chmod 600 "$tmp/compose.yaml" "$tmp/project.conf"
   chmod 700 "$tmp"
@@ -280,6 +285,62 @@ Next (project-template/README.md "Paper fetcher"):
 FINALEOF
 }
 
+init_connector(){ # $1 dir (must be empty), $2 --name (must be empty or zotero_connector), $3 --image (must be empty or research)
+  [ -z "$1" ] || die "--profile connector takes no project directory: the Zotero connector works in the Zotero share"
+  [ -z "$2" ] || [ "$(normalise "$2")" = "$CONNECTOR" ] || die "the Zotero connector is always named '$CONNECTOR'"
+  [ -z "$3" ] || [ "$3" = research ] || die "--image must be research for the Zotero connector (got: $3)"
+  local name="$CONNECTOR" cfg="$CFG_ROOT/$CONNECTOR" rd="$HOME/agent-research" zot lib="" mem="" other
+  [ ! -f "$CFG_ROOT/research/project.conf" ] || rd="$(research_dir "$CFG_ROOT/research")"
+  zot="$(dirname "$rd")/zotero"
+  [ ! -f "$CFG_ROOT/$PROCESSOR/project.conf" ] || lib="$(library_dir "$CFG_ROOT/$PROCESSOR")"
+  for other in "$CFG_ROOT"/*/project.conf; do   # the shared memory the builders already use
+    [ -f "$other" ] && [ -z "$mem" ] || continue
+    mem="$(conf_get "$other" AGENT_MEMORY_DIR)"
+  done
+  { [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; } || die "config already exists: $cfg (edit it there; init never overwrites)"
+  local old_umask; old_umask=$(umask)
+  umask 077
+  mkdir -p "$CFG_ROOT"; chmod 700 "$CFG_ROOT"
+  local tmp; tmp="$(mktemp -d "$CFG_ROOT/.init.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  cp "$SEEDS/config/compose.connector.yaml" "$tmp/compose.yaml"
+  cp "$SEEDS/config/project.connector.env" "$tmp/project.env"
+  { cat "$SEEDS/config/allowlist"; echo "# Zotero, and its WebDAV file storage. If yours is not Koofr, put its host here instead."; echo api.zotero.org; echo app.koofr.net; } > "$tmp/allowlist"
+  cat > "$tmp/project.conf" <<CONFEOF
+# Owner-maintained settings for agent-up; also compose interpolation variables (--env-file).
+# KEY=VALUE, no quotes. The Zotero connector: its agent manages the Zotero library. Logins: project.env (1Password);
+# egress = the base allowlist plus this folder's allowlist (docs/runbooks/zotero-connector.md).
+PROJECT=$name
+PROFILE=connector
+IMAGE=research
+# The Zotero share on the host: the agent's working folder (/workspace). The paper processor and the research container read
+# its index/ and files/. Not inside RESEARCH_DIR or the paper library.
+ZOTERO_DIR=$zot
+# The paper library, mounted READ-ONLY: zotero-papers reads there which papers are done. Empty = no mount.
+PAPER_LIBRARY_DIR=$lib
+AGENT_MEMORY_DIR=${mem:-$HOME/agent-memory}
+# Host port for this container's T3 Code server (127.0.0.1 only); unique per project.
+T3_PORT=$(next_t3_port)
+# T3 Connect: 0 = off, 1 = managed tunnel, publish = notifications only (project-template/README.md "T3 Connect (opt-in)").
+T3_CONNECT=0
+CONFEOF
+  chmod 600 "$tmp/compose.yaml" "$tmp/project.env" "$tmp/project.conf" "$tmp/allowlist"
+  chmod 700 "$tmp"
+  mv -T "$tmp" "$cfg"
+  umask "$old_umask"
+  trap - EXIT
+  if [ ! -d "$zot" ]; then
+    mkdir -p "$zot" && echo "agent-up: created the Zotero share $zot"
+  fi
+  cat <<FINALEOF
+agent-up: created $cfg (the Zotero connector)
+Next (docs/runbooks/zotero-connector.md):
+  1. pin the image: agent-up update $name
+  2. the vault agent-$name with the items zotero and koofr, and its service account
+  3. agent-up up $name; then log in once: agent-up shell $name -> claude, codex login --device-auth
+  4. agent-up pair $name
+FINALEOF
+}
 init_processor(){ # $1 dir (must be empty), $2 --name (must be empty or paper_processor), $3 --image (must be empty or research)
   [ -z "$1" ] || die "--profile processor takes no project directory: the paper processor mounts the research exchange and the paper library"
   [ -z "$2" ] || [ "$(normalise "$2")" = "$PROCESSOR" ] || die "the paper processor is always named '$PROCESSOR'"
@@ -306,6 +367,8 @@ IMAGE=research
 RESEARCH_DIR=$rd
 # The paper library on the host: mounted read-write at /research/_general/paper-library. Not inside RESEARCH_DIR.
 PAPER_LIBRARY_DIR=$lib
+# The Zotero share (written by zotero_connector): its index/ and files/ are mounted READ-ONLY at /zotero. Unset = no mount.
+#ZOTERO_DIR=
 # Host port for this container's T3 Code server (127.0.0.1 only); unique per project.
 T3_PORT=$(next_t3_port)
 # T3 Connect: 0 = off, 1 = managed tunnel, publish = notifications only (project-template/README.md "T3 Connect (opt-in)").
@@ -342,7 +405,7 @@ cfg_dir(){ # $1 project -> its config dir (must exist)
   printf '%s' "$CFG_ROOT/$p"
 }
 profile(){ conf_get "$1/project.conf" PROFILE; }   # $1 config dir
-needs_op(){ case "$(profile "$1" 2>/dev/null)" in research|fetcher|processor) return 1 ;; esac; }   # $1 config dir: only builders have secrets (1Password)
+needs_op(){ case "$(profile "$1" 2>/dev/null)" in research|fetcher|processor) return 1 ;; esac; }   # $1 config dir: only builders and the Zotero connector have secrets (1Password)
 check_files(){
   local f cfgname proj prof img files=(compose.yaml project.env allowlist project.conf)
   [ -f "$1/project.conf" ] || die "missing $1/project.conf (re-create it from agent-containers/project-template/config)"
@@ -351,7 +414,8 @@ check_files(){
     builder) ;;
     research|fetcher) files=(compose.yaml project.conf) ;;   # no secrets, no allowlist: nothing else is used (fetcher-seccomp.json: check_fetcher)
     processor) files=(compose.yaml allowlist project.conf) ;;   # no secrets
-    *) die "PROFILE=$prof in $1/project.conf: must be builder, research, processor or fetcher" ;;
+    connector) ;;
+    *) die "PROFILE=$prof in $1/project.conf: must be builder, research, processor, connector or fetcher" ;;
   esac
   for f in "${files[@]}"; do
     [ -f "$1/$f" ] || die "missing $1/$f (re-create it from agent-containers/project-template/config)"
@@ -378,10 +442,16 @@ check_files(){
   if [ "$prof" != processor ] && [ "$proj" = "$PROCESSOR" ]; then
     die "the project name '$PROCESSOR' is reserved for the shared paper processor"
   fi
+  if [ "$prof" = connector ] && [ "$proj" != "$CONNECTOR" ]; then
+    die "PROFILE=connector in $1/project.conf: only the Zotero connector (agent-up init --profile connector) uses it"
+  fi
+  if [ "$prof" != connector ] && [ "$proj" = "$CONNECTOR" ]; then
+    die "the project name '$CONNECTOR' is reserved for the Zotero connector"
+  fi
   img="$(conf_get "$1/project.conf" IMAGE)"
   if [ "$prof" = fetcher ]; then
     [ "$img" = fetcher ] || die "IMAGE=$img in $1/project.conf: must be fetcher"
-  elif [ "$prof" = processor ]; then
+  elif [ "$prof" = processor ] || [ "$prof" = connector ]; then
     [ "$img" = research ] || die "IMAGE=$img in $1/project.conf: must be research"
   elif [ "$prof" = research ]; then
     case "$img" in research|base|gis|bio) ;; *) die "IMAGE=$img in $1/project.conf: must be research, base, gis or bio" ;; esac
@@ -389,7 +459,7 @@ check_files(){
     case "$img" in base|gis|bio) ;; *) die "IMAGE=$img in $1/project.conf: must be base, gis or bio" ;; esac
   fi
 }
-check_image_profile(){ # $1 config dir: spades-research belongs to the research and processor profiles only; spades-fetcher to the
+check_image_profile(){ # $1 config dir: spades-research belongs to the research, processor and connector profiles only; spades-fetcher to the
   # fetcher only, and the fetcher runs nothing else (every other image starts an agent)
   local re='^[[:space:]]*image:[[:space:]]*[^[:space:]]*/spades-'
   if [ "$(profile "$1")" = fetcher ]; then
@@ -399,9 +469,9 @@ check_image_profile(){ # $1 config dir: spades-research belongs to the research 
   if grep -Eq "${re}fetcher(@|:|[[:space:]]|\$)" "$1/compose.yaml"; then
     die "spades-fetcher is for the fetcher container only"
   fi
-  case "$(profile "$1")" in research|processor) return 0 ;; esac
+  case "$(profile "$1")" in research|processor|connector) return 0 ;; esac
   if grep -Eq "${re}research(@|:|[[:space:]]|\$)" "$1/compose.yaml"; then
-    die "spades-research is for the research container and the paper processor only"
+    die "spades-research is for the research container, the paper processor and the Zotero connector only"
   fi
 }
 contact_email(){ conf_get "$1/project.conf" RESEARCH_CONTACT_EMAIL; }   # $1 config dir: the value as written (empty = unset)
@@ -477,18 +547,19 @@ check_research(){ # only up and config: stop/down/status must work whatever the 
 # ---- the paper library: one host folder outside the exchange, at the same container path everywhere. The processor writes it;
 # the research container reads it (PAPER_LIBRARY_DIR set in its project.conf).
 PROCESSOR=paper_processor
+CONNECTOR=zotero_connector
 LIBRARY_TARGET=/research/_general/paper-library
-library_dir(){ # $1 config dir -> PAPER_LIBRARY_DIR as written; nothing when unset or not the processor or the research container
-  case "$(profile "$1")" in processor|research) conf_get "$1/project.conf" PAPER_LIBRARY_DIR ;; esac
+library_dir(){ # $1 config dir -> PAPER_LIBRARY_DIR as written; nothing when unset or a profile that never sees it
+  case "$(profile "$1")" in processor|research|connector) conf_get "$1/project.conf" PAPER_LIBRARY_DIR ;; esac
 }
-check_processor(){ # only up and config: settings the processor does not have
-  local k v
-  [ "$(profile "$1")" = processor ] || return 0
+check_processor(){ # only up and config: settings the processor and the connector do not have
+  local k v who
+  case "$(profile "$1")" in processor) who="the paper processor" ;; connector) who="the Zotero connector" ;; *) return 0 ;; esac
   for k in RESEARCH RSTUDIO SHARED_INPUTS FTP_HOSTS GOOGLE_DRIVE; do
     v="$(conf_get "$1/project.conf" "$k")"
-    [ -z "$v" ] || [ "$v" = 0 ] || die "$k in $1/project.conf: not used by the paper processor; remove it"
+    [ -z "$v" ] || [ "$v" = 0 ] || die "$k in $1/project.conf: not used by $who; remove it"
   done
-  check_research_env "$1" "the paper processor"
+  [ "$(profile "$1")" = connector ] || check_research_env "$1" "$who"
 }
 check_library(){ # only up and config: an existing folder apart from the exchange (the research container writes there) and everything protected
   local lib real rd what path other; lib="$(library_dir "$1")"
@@ -504,7 +575,7 @@ check_library(){ # only up and config: an existing folder apart from the exchang
     path="${what#*|}"; what="${what%%|*}"
     ! overlaps "$real" "$path" || die "PAPER_LIBRARY_DIR ($real) overlaps $what ($path): use a separate folder"
   done < <(protected_paths; printf 'RESEARCH_DIR|%s\n' "$(canon_path "$rd")")   # it may not exist yet: up creates it
-  for other in "$CFG_ROOT/research" "$CFG_ROOT/$PROCESSOR"; do   # the two containers must see the same library
+  for other in "$CFG_ROOT/research" "$CFG_ROOT/$PROCESSOR" "$CFG_ROOT/$CONNECTOR"; do   # all must see the same library
     [ "$other" != "$1" ] && [ -f "$other/project.conf" ] || continue
     path="$(library_dir "$other")"
     [ -z "$path" ] || [ "$(canon_path "$path")" = "$(canon_path "$lib")" ] || warn "PAPER_LIBRARY_DIR differs: $lib in $1/project.conf, $path in $other/project.conf"
@@ -514,6 +585,41 @@ library_mountpoint(){ # $1 research root (its _general exists): the folder the l
   local d="$1/_general/paper-library"
   [ ! -L "$d" ] || die "$d is a symlink: it must be a real folder (the paper library is mounted over it)"
   [ -d "$d" ] || mkdir "$d" || die "could not create $d"
+}
+# ---- the Zotero share: one host folder. The connector works in it; the processor reads index/ and files/, the research container index/.
+zotero_dir(){ # $1 config dir -> ZOTERO_DIR as written; nothing when unset or a profile that never sees it
+  case "$(profile "$1")" in connector|processor|research) conf_get "$1/project.conf" ZOTERO_DIR ;; esac
+}
+check_zotero(){ # only up and config: an existing folder apart from the exchange, the paper library and everything protected
+  local z real what path other lib; z="$(zotero_dir "$1")"
+  if [ -z "$z" ]; then
+    [ "$(profile "$1")" != connector ] || die "ZOTERO_DIR is not set in $1/project.conf"
+    return 0
+  fi
+  [[ $z == /* ]] || die "ZOTERO_DIR='$z' in $1/project.conf: must be an absolute path"
+  [ -d "$z" ] || die "ZOTERO_DIR not found: $z (create it, or fix it in $1/project.conf)"
+  real="$(cd "$z" && pwd -P)"
+  while IFS= read -r what; do
+    path="${what#*|}"; what="${what%%|*}"
+    ! overlaps "$real" "$path" || die "ZOTERO_DIR ($real) overlaps $what ($path): use a separate folder"
+  done < <(protected_paths
+    for other in "$1" "$CFG_ROOT/research" "$CFG_ROOT/$PROCESSOR"; do
+      [ -f "$other/project.conf" ] || continue
+      [ "$(profile "$other")" = connector ] || printf 'RESEARCH_DIR|%s\n' "$(canon_path "$(research_dir "$other")")"
+      lib="$(library_dir "$other")"; [ -z "$lib" ] || printf 'PAPER_LIBRARY_DIR|%s\n' "$(canon_path "$lib")"
+    done)
+  other="$CFG_ROOT/$CONNECTOR"
+  if [ "$other" != "$1" ] && [ -f "$other/project.conf" ]; then
+    path="$(zotero_dir "$other")"
+    [ -z "$path" ] || [ "$(canon_path "$path")" = "$(canon_path "$z")" ] || warn "ZOTERO_DIR differs: $z in $1/project.conf, $path in $other/project.conf"
+  fi
+}
+zotero_folders(){ # $1 Zotero share: index/ and files/, which the other containers mount; never through a symlink (the connector can write here)
+  local d
+  for d in "$1/index" "$1/files"; do
+    [ ! -L "$d" ] || die "$d is a symlink: it must be a real folder"
+    [ -d "$d" ] || mkdir "$d" || die "could not create $d"
+  done
 }
 check_research_env(){ # $1 config dir, $2 who (default: the research container): it holds NO secrets, so a project.env, if present, defines nothing
   local f="$1/project.env" bad
@@ -572,6 +678,7 @@ make_exchange(){ # up only: the research root and this config's project subfolde
     rd="$(research_dir "$1")"; mkdir -p "$rd"
     exchange_dirs "$rd" "$(basename "$1")"
   fi
+  [ -z "$(zotero_dir "$1")" ] || zotero_folders "$(zotero_dir "$1")"
 }
 protected_paths(){ # "<what>|<resolved path>" per folder no shared folder may overlap: the config root, this clone, every builder's own folders
   local other od k src
@@ -580,7 +687,7 @@ protected_paths(){ # "<what>|<resolved path>" per folder no shared folder may ov
   for other in "$CFG_ROOT"/*/project.conf; do
     [ -f "$other" ] || continue
     od="$(dirname "$other")"
-    [ "$(profile "$od")" = builder ] || continue
+    case "$(profile "$od")" in builder|connector) ;; *) continue ;; esac   # the connector has only AGENT_MEMORY_DIR
     for k in PROJECT_DIR SPADES_AI_DIR AGENT_MEMORY_DIR; do
       src="$(conf_get "$other" "$k")"
       [ -n "$src" ] && [ -d "$src" ] || continue
@@ -1132,8 +1239,13 @@ check_mounts(){ # every rw bind source exists and neither contains, equals nor s
   local key src what path clone rootreal
   clone="$(cd "$HERE/.." && pwd -P)"
   rootreal="$(cd "$CFG_ROOT" && pwd -P)"
-  [ "$(profile "$1")" = builder ] || return 0   # research: no project, spades.ai or memory (RESEARCH_DIR: check_research_overlaps)
-  for key in PROJECT_DIR SPADES_AI_DIR AGENT_MEMORY_DIR; do
+  local keys=(PROJECT_DIR SPADES_AI_DIR AGENT_MEMORY_DIR)
+  case "$(profile "$1")" in
+    builder) ;;
+    connector) keys=(AGENT_MEMORY_DIR) ;;   # ZOTERO_DIR: check_zotero
+    *) return 0 ;;                          # research: no project, spades.ai or memory (RESEARCH_DIR: check_research_overlaps)
+  esac
+  for key in "${keys[@]}"; do
     src="$(conf_get "$1/project.conf" "$key")"
     [ -n "$src" ] || die "$key is not set in $1/project.conf"
     [ -d "$src" ] || die "$key directory not found: $src (create it, or fix $key in $1/project.conf)"
@@ -1197,9 +1309,10 @@ bind_yaml(){ # $1 source, $2 target, $3 ro|rw
   echo "        bind: {create_host_path: false}"
 }
 write_research(){ # the research profile's switch + instructions + exchange; a builder's instructions, plus its RESEARCH=1 mounts
-  local g="$1/.generated" rd p name lib; name="$(basename "$1")"
+  local g="$1/.generated" rd p name lib zot; name="$(basename "$1")"
   mkdir -p "$g"; chmod 700 "$g"
   lib="$(library_dir "$1")"; if [ -n "$lib" ] && [ -d "$lib" ]; then lib="$(cd "$lib" && pwd -P)"; fi
+  zot="$(zotero_dir "$1")"; if [ -n "$zot" ] && [ -d "$zot" ]; then zot="$(cd "$zot" && pwd -P)"; fi
   rd="$(research_dir "$1")"; if [ -d "$rd" ]; then rd="$(cd "$rd" && pwd -P)"; fi
   {
     echo "# GENERATED by agent-up from PROFILE, RESEARCH and RESEARCH_DIR in project.conf. Do not edit."
@@ -1238,6 +1351,7 @@ write_research(){ # the research profile's switch + instructions + exchange; a b
           if real_dir "$rd/$p/downloads/papers"; then bind_yaml "$rd/$p/downloads/papers" "/research/$p/downloads/papers" rw; fi   # its own mount (see _general)
         done < <(exchange_projects "$rd")
       fi
+      if [ -n "$zot" ]; then echo "      # the index of the Zotero library: zotero_connector writes it"; bind_yaml "$zot/index" /zotero/index ro; fi
     elif [ "$(profile "$1")" = processor ]; then   # no firewall switch: the builder allowlist mode
       echo "  agent:"
       echo "    working_dir: $LIBRARY_TARGET"
@@ -1250,6 +1364,20 @@ write_research(){ # the research profile's switch + instructions + exchange; a b
       echo "      # the whole research exchange, READ-ONLY (the papers), and the paper library over it, read-write"
       bind_yaml "$rd" /research ro
       if [ -n "$lib" ]; then bind_yaml "$lib" "$LIBRARY_TARGET" rw; fi   # unset: up and config refuse it (check_library); stop and down still work
+      if [ -n "$zot" ]; then
+        echo "      # from zotero_connector: the index of the Zotero library, and the PDFs of the next papers"
+        bind_yaml "$zot/index" /zotero/index ro
+        bind_yaml "$zot/files" /zotero/files ro
+      fi
+    elif [ "$(profile "$1")" = connector ]; then   # no firewall switch: the builder allowlist mode
+      echo "  agent:"
+      echo "    volumes:"
+      echo "      # the owner's instructions, read-only"
+      bind_yaml ./.generated/agent-instructions.md /etc/claude-code/CLAUDE.md ro
+      bind_yaml ./.generated/agent-instructions.md /home/agent/.codex/AGENTS.md ro
+      echo "      # the Zotero share, the working folder; and the paper library, READ-ONLY (which papers are done)"
+      if [ -n "$zot" ]; then bind_yaml "$zot" /workspace rw; fi   # unset: up and config refuse it (check_zotero)
+      if [ -n "$lib" ]; then bind_yaml "$lib" "$LIBRARY_TARGET" ro; fi
     elif research_on "$1"; then
       echo "  agent:"
       echo "    volumes:"
@@ -1272,9 +1400,14 @@ write_research(){ # the research profile's switch + instructions + exchange; a b
   if [ "$(profile "$1")" = research ]; then
     { cat "$SEEDS/instructions/research.md"
       if [ -n "$lib" ]; then echo; cat "$SEEDS/instructions/research-library.md"; fi
+      if [ -n "$zot" ]; then echo; cat "$SEEDS/instructions/research-zotero.md"; fi
     } > "$g/agent-instructions.md"; chmod 644 "$g/agent-instructions.md"
   elif [ "$(profile "$1")" = processor ]; then
-    cp "$SEEDS/instructions/processor.md" "$g/agent-instructions.md"; chmod 644 "$g/agent-instructions.md"
+    { cat "$SEEDS/instructions/processor.md"
+      if [ -n "$zot" ]; then echo; cat "$SEEDS/instructions/processor-zotero.md"; fi
+    } > "$g/agent-instructions.md"; chmod 644 "$g/agent-instructions.md"
+  elif [ "$(profile "$1")" = connector ]; then
+    cp "$SEEDS/instructions/connector.md" "$g/agent-instructions.md"; chmod 644 "$g/agent-instructions.md"
   else   # a builder: the branch workflow, then the shared-inputs rules and the research rules when on
     { cat "$SEEDS/instructions/builder.md"
       if shared_inputs_on "$1"; then echo; cat "$SEEDS/instructions/builder-shared-inputs.md"; fi
@@ -1484,6 +1617,7 @@ cmd_up(){
   check_research "$cfg"
   check_processor "$cfg"
   check_library "$cfg"
+  check_zotero "$cfg"
   check_rstudio "$cfg"
   check_shared_inputs "$cfg"
   check_ftp "$cfg"
@@ -1535,6 +1669,7 @@ cmd_up(){
       op run --env-file "$cfg/project.env" -- "${COMPOSE[@]}" up -d --force-recreate
     fi
     tok=""   # done with it
+    [ "$(profile "$cfg")" != connector ] || echo "agent-up: Zotero share: $(zotero_dir "$cfg") (its index/ and files/ reach the others at their next: agent-up up)"
     if research_on "$cfg"; then
       echo "agent-up: research exchange ON: $(research_dir "$cfg")/$name (briefs rw; reports + downloads read-only, at /research)"
       if [ -f "$CFG_ROOT/research/project.conf" ] && [ "$(research_dir "$CFG_ROOT/research")" != "$(research_dir "$cfg")" ]; then
@@ -1582,6 +1717,7 @@ cmd_config(){
   check_research "$cfg"
   check_processor "$cfg"
   check_library "$cfg"
+  check_zotero "$cfg"
   check_rstudio "$cfg"
   check_shared_inputs "$cfg"
   check_ftp "$cfg"
@@ -2024,7 +2160,7 @@ cmd_status(){
 # Only the owner's config defines the sandbox: ambient compose settings and interpolation variables
 # must not override it (a shell variable beats --env-file in compose).
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PATH_SEPARATOR COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES \
-      PROJECT PROJECT_DIR PROFILE IMAGE SPADES_AI_DIR AGENT_MEMORY_DIR T3_PORT T3_CONNECT RESEARCH RESEARCH_DIR PAPER_LIBRARY_DIR \
+      PROJECT PROJECT_DIR PROFILE IMAGE SPADES_AI_DIR AGENT_MEMORY_DIR T3_PORT T3_CONNECT RESEARCH RESEARCH_DIR PAPER_LIBRARY_DIR ZOTERO_DIR \
       RSTUDIO RSTUDIO_PORT SHARED_INPUTS TAILSCALE_HTTPS_PORT TAILSCALE_HOST FTP_HOSTS GOOGLE_DRIVE RESEARCH_CONTACT_EMAIL CORE_API_KEY \
       FETCH_VIEW_PORT LIBRARY_LINK_PREFIX FETCH_PER_HOST FETCH_PER_DAY FETCH_LIBRARY_PER_DAY
 
