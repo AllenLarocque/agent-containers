@@ -45,10 +45,10 @@ expect_v4=$(sed -e "s|@UP@|$EXPECT_UPSTREAM|g" -e "s|@DUID@|$DUID|g" -e "s|@GW@|
 -A OUTPUT -o lo -j ACCEPT
 -A OUTPUT -d @UP@/32 -p udp -m udp --dport 53 -m owner ! --uid-owner @DUID@ -j REJECT --reject-with icmp-port-unreachable
 -A OUTPUT -d @UP@/32 -p tcp -m tcp --dport 53 -m owner ! --uid-owner @DUID@ -j REJECT --reject-with icmp-port-unreachable
--A OUTPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+@DR@-A OUTPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
 -A OUTPUT -d @UP@/32 -p udp -m udp --dport 53 -m owner --uid-owner @DUID@ -j ACCEPT
 -A OUTPUT -d @UP@/32 -p tcp -m tcp --dport 53 -m owner --uid-owner @DUID@ -j ACCEPT
--A OUTPUT -d 0.0.0.0/8 -j REJECT --reject-with icmp-admin-prohibited
+@DA@-A OUTPUT -d 0.0.0.0/8 -j REJECT --reject-with icmp-admin-prohibited
 -A OUTPUT -d 10.0.0.0/8 -j REJECT --reject-with icmp-admin-prohibited
 -A OUTPUT -d 100.64.0.0/10 -j REJECT --reject-with icmp-admin-prohibited
 -A OUTPUT -d 127.0.0.0/8 -j REJECT --reject-with icmp-admin-prohibited
@@ -67,6 +67,17 @@ expect_v4=$(sed -e "s|@UP@|$EXPECT_UPSTREAM|g" -e "s|@DUID@|$DUID|g" -e "s|@GW@|
 SNAP
 )
 expect_v4=${expect_v4/@OWN@/$own}
+# Docker's own DNS servers, when the runner's Docker forwards to them from in here (as in test-firewall.sh)
+dr=""; da=""
+for ip in $(cat /run/firewall-docker-dns 2>/dev/null); do
+  for pr in udp tcp; do
+    dr+="-A OUTPUT -d $ip/32 -p $pr -m $pr --dport 53 -m owner ! --uid-owner 0 -j REJECT --reject-with icmp-port-unreachable
+"
+    da+="-A OUTPUT -d $ip/32 -p $pr -m $pr --dport 53 -m owner --uid-owner 0 -j ACCEPT
+"
+  done
+done
+expect_v4=${expect_v4/@DR@/$dr}; expect_v4=${expect_v4/@DA@/$da}
 got_v4=$(iptables -S 2>&1)
 if [ "$got_v4" = "$expect_v4" ]; then ok "iptables -S equals the research snapshot"
 else bad "iptables -S differs from the research snapshot"; diff <(echo "$expect_v4") <(echo "$got_v4") | sed 's/^/        /'

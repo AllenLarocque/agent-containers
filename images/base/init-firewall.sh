@@ -31,6 +31,9 @@
 #     names (one server=/<domain>/ line each, no default server), so other names get REFUSED: no DNS
 #     tunnelling through arbitrary domains. Root does not get upstream DNS either: the one setup
 #     lookup (api.github.com) runs under the dnsmasq uid via setpriv.
+#     One exception, only when Docker lists servers it asks from INSIDE this network namespace, as uid 0 (`dns` in daemon.json
+#     or --dns; on Docker 26 and 27 also the host's own servers): uid 0 may reach exactly those servers on port 53. Every other
+#     uid is rejected, in research mode too (the agent is uid 1000; its only sudo command is this script).
 #   - ONE inbound exception: the T3 Code server (tcp 3773), from the container's gateway only (the
 #     Docker host; compose publishes it on the host's 127.0.0.1). VS Code attaches via `docker exec`.
 #     A second one ONLY where the owner enabled RStudio Server (below): tcp 8787, same pattern.
@@ -68,6 +71,15 @@
 # credentials and the data cross the network in the clear (ENA Webin's documented route), so keep the
 # list narrow. A name covers its subdomains, as in the allowlist. Builders only: research rejects it.
 # Absent file: the rules are exactly the ones without the feature (nothing in the raw table).
+
+# The servers Docker's embedded resolver asks from inside this network namespace: the IPv4 entries of resolv.conf's
+# "# ExtServers: [...]" comment that are not host(...). One per line; none unless the resolver is 127.0.0.11.
+# $1 = resolv.conf, $2 = its nameserver. (IPv6 servers are left out: IPv6 egress is denied.)
+docker_dns_servers(){
+  [ "$2" = 127.0.0.11 ] || return 0
+  sed -n 's/^# ExtServers: \[\(.*\)\]$/\1/p' "$1" | tr ' ' '\n' \
+    | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | grep -v '^127\.' | sort -u || true
+}
 
 # IPv6 is "unavailable" only if the kernel genuinely has no usable IPv6 to leak.
 # $1 = ip6tables error text; $2 = if_inet6 path (default /proc/net/if_inet6; a parameter for the unit test).
@@ -109,6 +121,7 @@ unset CURL_HOME
 IFS=$'\n\t'
 ALLOWLIST_DIR=/etc/firewall/allowlist.d
 UPSTREAM_FILE=/run/firewall-upstream
+DOCKER_DNS_FILE=/run/firewall-docker-dns   # servers Docker forwards to from inside this namespace, one per line
 DNSMASQ_CONF=/etc/dnsmasq.d/allowlist.conf
 
 # ===================== 0. READ-ONLY PHASE (nothing below changes any state) =====================
@@ -298,6 +311,11 @@ if [[ ! $UPSTREAM_DNS =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || [ "$UPSTREAM_DNS" =
   echo "ERROR: upstream nameserver '$UPSTREAM_DNS' is not a usable IPv4 address (IPv6 egress is denied)"; exit 1
 fi
 echo "Upstream DNS detected as: $UPSTREAM_DNS"
+# Docker names the servers its resolver forwards to in a comment: "# ExtServers: [1.2.3.4 host(127.0.0.53)]". It asks
+# host(...) ones from the host's namespace; the others from in here, where this firewall must let it (DNS header above).
+if [ "$PERSIST_UPSTREAM" = 1 ]; then DOCKER_DNS=$(docker_dns_servers /etc/resolv.conf "$UPSTREAM_DNS")
+else DOCKER_DNS=$(cat "$DOCKER_DNS_FILE" 2>/dev/null || true); fi
+[ -z "$DOCKER_DNS" ] || echo "Docker forwards DNS from inside this container to: $(paste -sd' ' - <<<"$DOCKER_DNS") (open to uid 0 only)"
 
 # The ONLY uid allowed to talk to the upstream resolver.
 DNSMASQ_UID=$(id -u dnsmasq 2>/dev/null) && DNSMASQ_GID=$(id -g dnsmasq) \
@@ -401,7 +419,7 @@ ipset destroy allowed-domains 2>/dev/null || true
 ipset destroy t3-tunnel 2>/dev/null || true
 ipset destroy ftp-hosts 2>/dev/null || true
 
-[ "$PERSIST_UPSTREAM" = 1 ] && { umask 022; echo "$UPSTREAM_DNS" > "$UPSTREAM_FILE"; }
+[ "$PERSIST_UPSTREAM" = 1 ] && { umask 022; echo "$UPSTREAM_DNS" > "$UPSTREAM_FILE"; echo "$DOCKER_DNS" > "$DOCKER_DNS_FILE"; }
 
 # Restore ONLY Docker's internal DNS NAT (it rewrites 127.0.0.11:53 to the resolver's real port).
 if [ -n "$DOCKER_DNS_RULES" ]; then
@@ -425,12 +443,20 @@ iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 # a source port dnsmasq has just used is ESTABLISHED and would never reach the owner rules below.
 iptables -A OUTPUT -d "$UPSTREAM_DNS" -p udp --dport 53 -m owner ! --uid-owner "$DNSMASQ_UID" -j REJECT
 iptables -A OUTPUT -d "$UPSTREAM_DNS" -p tcp --dport 53 -m owner ! --uid-owner "$DNSMASQ_UID" -j REJECT
+for ip in $DOCKER_DNS; do
+  iptables -A OUTPUT -d "$ip" -p udp --dport 53 -m owner ! --uid-owner 0 -j REJECT
+  iptables -A OUTPUT -d "$ip" -p tcp --dport 53 -m owner ! --uid-owner 0 -j REJECT
+done
 iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 # Upstream DNS: dnsmasq's uid only, only to the original resolver. Replies: ESTABLISHED above.
 # (When the upstream is 127.0.0.11 these never match: the DNAT'd query leaves via lo, which the
 # 127.0.0.11 REJECT above already restricts to the dnsmasq uid.)
 iptables -A OUTPUT -d "$UPSTREAM_DNS" -p udp --dport 53 -m owner --uid-owner "$DNSMASQ_UID" -j ACCEPT
 iptables -A OUTPUT -d "$UPSTREAM_DNS" -p tcp --dport 53 -m owner --uid-owner "$DNSMASQ_UID" -j ACCEPT
+for ip in $DOCKER_DNS; do
+  iptables -A OUTPUT -d "$ip" -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT
+  iptables -A OUTPUT -d "$ip" -p tcp --dport 53 -m owner --uid-owner 0 -j ACCEPT
+done
 
 if [ "$GH_META_FROM_FILE" = 0 ]; then
   # Temporary: HTTPS to api.github.com's current IPv4s so the meta fetch can run under default-deny.

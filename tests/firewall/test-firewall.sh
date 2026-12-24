@@ -9,6 +9,8 @@
 #      (default 0: the rules must be exactly the ones without the feature).
 #      EXPECT_RSTUDIO = 1 when the CI step mounted /etc/firewall/rstudio with RSTUDIO=1 (default 0:
 #      exactly the rules without RStudio Server).
+#      EXPECT_DOCKER_DNS = the servers Docker forwards to from inside the container (docker run --dns; space separated).
+#      Unset: what the firewall recorded, because a CI runner may have them in Docker's own settings.
 #      EXPECT_FTP = 1 when the CI step mounted /etc/firewall/ftp-hosts (default 0: exactly the rules
 #      without FTP, and nothing of ours in the raw table).
 set -uo pipefail
@@ -18,6 +20,7 @@ ok(){ echo "OK:   $*"; }; bad(){ echo "FAIL: $*"; fail=1; }
 EXPECT_T3_CONNECT=${EXPECT_T3_CONNECT:-0}
 EXPECT_RSTUDIO=${EXPECT_RSTUDIO:-0}
 EXPECT_FTP=${EXPECT_FTP:-0}
+EXPECT_DOCKER_DNS=${EXPECT_DOCKER_DNS-$(cat /run/firewall-docker-dns 2>/dev/null)}
 # Reachable = any HTTP answer (code != 000): the firewall let DNS+TCP+TLS through. An HTTP error (rate limit,
 # a 5xx) is the site's answer, not a block; `curl -f` counted it as blocked and CI failed at random. One retry.
 # On failure REACH_CODE = "<http code> <ip tried> exit <curl exit>" (6 DNS, 7 refused, 28 timeout, 35/60 TLS).
@@ -58,13 +61,24 @@ expect_v4=$(sed -e "s|@UP@|$EXPECT_UPSTREAM|g" -e "s|@DUID@|$DUID|g" -e "s|@GW@|
 -A OUTPUT -o lo -j ACCEPT
 -A OUTPUT -d @UP@/32 -p udp -m udp --dport 53 -m owner ! --uid-owner @DUID@ -j REJECT --reject-with icmp-port-unreachable
 -A OUTPUT -d @UP@/32 -p tcp -m tcp --dport 53 -m owner ! --uid-owner @DUID@ -j REJECT --reject-with icmp-port-unreachable
--A OUTPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+@DR@-A OUTPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
 -A OUTPUT -d @UP@/32 -p udp -m udp --dport 53 -m owner --uid-owner @DUID@ -j ACCEPT
 -A OUTPUT -d @UP@/32 -p tcp -m tcp --dport 53 -m owner --uid-owner @DUID@ -j ACCEPT
--A OUTPUT -p tcp -m set --match-set allowed-domains dst -m multiport --dports 22,80,443 -j ACCEPT
+@DA@-A OUTPUT -p tcp -m set --match-set allowed-domains dst -m multiport --dports 22,80,443 -j ACCEPT
 @T3@@FTP@-A OUTPUT -j REJECT --reject-with icmp-admin-prohibited
 EOF
 )
+# Docker's own DNS servers, only when Docker forwards to them from in here: uid 0 may, every other uid is rejected first.
+dr=""; da=""
+for ip in $EXPECT_DOCKER_DNS; do
+  for pr in udp tcp; do
+    dr+="-A OUTPUT -d $ip/32 -p $pr -m $pr --dport 53 -m owner ! --uid-owner 0 -j REJECT --reject-with icmp-port-unreachable
+"
+    da+="-A OUTPUT -d $ip/32 -p $pr -m $pr --dport 53 -m owner --uid-owner 0 -j ACCEPT
+"
+  done
+done
+expect_v4=${expect_v4/@DR@/$dr}; expect_v4=${expect_v4/@DA@/$da}
 # T3 Connect ON adds exactly these two rules (7844, the t3-tunnel set only); OFF and publish add nothing.
 if [ "$EXPECT_T3_CONNECT" = 1 ]; then
   t3_rules='-A OUTPUT -p udp -m udp --dport 7844 -m set --match-set t3-tunnel dst -j ACCEPT
