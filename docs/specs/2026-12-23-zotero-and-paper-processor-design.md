@@ -70,6 +70,10 @@ containers. The processor writes it and commits to local git; `research` reads i
 checksums compared, done between batches, and the old copy stays until the owner agrees to delete it. If the images
 are too big for git they stay out of it.
 
+**Zotero is the one home for the papers themselves.** The paper library holds what was made from them: notes, readings,
+full text, figures, tables and checks. Each record carries the paper's Zotero key and the PDF's checksum.
+Papers now in the projects' folders are brought into Zotero in stage 2.
+
 ### `research`
 
 Gets the index and the library read-only, and instructions for both. The processing work leaves it.
@@ -85,7 +89,9 @@ itself, or test the tool on an item cited in a document.
 
 A second key with write access, after the owner has looked at stage 1 and made a fresh backup. Then the
 connector tags processed papers `agent-processed`, adds the short note, adds papers tagged `agent-added`,
-and tidies the library on request. Its instructions say: ask before trashing or merging, and at most 200 writes a
+and tidies the library on request. It also brings in the papers the library was
+built from: matched by DOI, then title, so one already in Zotero gets its missing PDF and not a second entry. The copies in
+the projects' folders stay until the uploads are checked and the owner agrees to remove them. Its instructions say: ask before trashing or merging, and at most 200 writes a
 day until the owner lifts that.
 
 ## Security: what is kept, what is accepted
@@ -119,6 +125,7 @@ agents, which are told to treat it as data.
 - [ ] The moved library matches the old one file for file, and `research` cannot write to it.
 - [ ] The processor works through a list of 20, is stopped halfway, and finishes it later with none done twice.
 - [ ] The owner has the duplicate count.
+- [ ] Stage 2: every record in the paper library has a Zotero key, and its PDF in Zotero matches the recorded checksum.
 
 ## Open
 
