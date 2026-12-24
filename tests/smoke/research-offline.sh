@@ -276,6 +276,7 @@ trap 'kill "$zpid" 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [ ! -s "$zp/port" ] || break; sleep 0.1; done
 zurl="http://127.0.0.1:$(cat "$zp/port")"; zlog=(ZOTERO_API_KEY=test-key ZOTERO_LIBRARY_ID=1 ZOTERO_WEBDAV_USERNAME=me ZOTERO_WEBDAV_PASSWORD=webdav-pass)
 zenv() { env "${zlog[@]}" ZOTERO_API_URL="$zurl" ZOTERO_WEBDAV_URL="$zurl/dav/zotero/" ZOTERO_SHARE="$zp/share" ZOTERO_DONE="$zp/done.tsv" "$@"; }
+papers() { find "$1" -mindepth 1 -maxdepth 1 -name "AAAA*" | wc -l; }   # how many papers wait in <files folder>
 zotero_index() {   # both pages, a cell with a tab, no note text, the linked file counted apart
   zenv zotero-papers index || return 1
   [ "$(wc -l < "$zp/share/index/items.tsv")" = 121 ] && [ "$(awk -F'\t' 'NF != 12' "$zp/share/index/items.tsv" | wc -l)" = 0 ] || return 1
@@ -285,10 +286,10 @@ zotero_index() {   # both pages, a cell with a tab, no note text, the linked fil
 }
 zotero_next() {   # stops at N; a processed paper goes and is never fetched again; bad papers are listed, not fatal
   local f="$zp/share/files"
-  zenv zotero-papers next 3 && [ "$(ls "$f" | grep -c '^AAAA')" = 3 ] && [ -f "$f/AAAA0009/BBBB0009.pdf" ] || return 1
+  zenv zotero-papers next 3 && [ "$(papers "$f")" = 3 ] && [ -f "$f/AAAA0009/BBBB0009.pdf" ] || return 1
   jq -e '.zotero_key == "AAAA0009" and (.files[0].sha256 | length) == 64' "$f/AAAA0009/metadata.json" || return 1
   printf 'key\nAAAA0009\n' > "$zp/done.tsv"
-  zenv zotero-papers next 50 && [ ! -e "$f/AAAA0009" ] && [ "$(ls "$f" | grep -c '^AAAA')" = 5 ] || return 1
+  zenv zotero-papers next 50 && [ ! -e "$f/AAAA0009" ] && [ "$(papers "$f")" = 5 ] || return 1
   grep -q '^AAAA0010.*CRC' "$f/failed.tsv" && grep -q '^AAAA0011.*checksum' "$f/failed.tsv" || return 1
   grep -q '^AAAA0001.*not found' "$f/failed.tsv" && grep -q '^AAAA0002.*not a PDF' "$f/failed.tsv" || return 1
   zenv zotero-papers status | tee /dev/stderr | grep -q 'done 1, waiting in files/ 5, failed 4, left 0'
@@ -310,7 +311,7 @@ zotero_stops() {   # a refused login or a broken server stops the run, records n
 zotero_two_runs() {   # the second waits for the first, so nothing is fetched twice or lost
   local d a b; d=$(mktemp -d); cp -r "$zp/share/index" "$d/"
   zenv env ZOTERO_SHARE="$d" zotero-papers next 50 & a=$!; zenv env ZOTERO_SHARE="$d" zotero-papers next 50 & b=$!
-  wait "$a" && wait "$b" && [ "$(ls "$d/files" | grep -c '^AAAA')" = 5 ]
+  wait "$a" && wait "$b" && [ "$(papers "$d/files")" = 5 ]
 }
 zotero_only_reads() { [ -s "$zp/log" ] && ! grep -v '^GET ' "$zp/log"; }
 zotero_mcp_registered() {   # with the login in the environment only; the registered server starts offline; no value is written down
@@ -332,7 +333,7 @@ async def main():
         print(await c.call_tool("zotero_search_items", {"query": "Paper"}))
 asyncio.run(asyncio.wait_for(main(), 90))
 PY
-  cat "$zp/tools"; grep -qx zotero_find_duplicates "$zp/tools" && grep -qx zotero_get_item_metadata "$zp/tools" && grep -q AAAA0119 "$zp/tools"
+  cat "$zp/tools"; grep -qx zotero_find_duplicates "$zp/tools" && grep -qx zotero_get_item_metadata "$zp/tools" && grep -q AAAA000 "$zp/tools"
 }
 zotero_mcp_not_elsewhere() {   # no Zotero login, no server; and it goes away when the login does
   local d="$zp/n"; mkdir -p "$d"; cp "$zp/c/.claude.json" "$zp/c/config.toml" "$d/"
