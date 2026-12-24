@@ -2935,13 +2935,14 @@ if docker compose version >/dev/null 2>&1; then
 fi
 
 # ---- connector profile: the ONE Zotero connector, and the Zotero share in the other two (continues the processor section's configs)
-ZC="$QR/zotero_connector"; ZD="$T/pshared/zotero"; ZO="$ZC/.generated/research.yaml"; ZMEM="$T/pshared/memory"; mkdir -p "$ZMEM"
+ZC="$QR/zotero_connector"; ZD="$T/pshared/zotero-share"; ZO="$ZC/.generated/research.yaml"; ZMEM="$T/pshared/memory"; mkdir -p "$ZMEM"
 zfail(){ local k="$1" v="$2" d="$3" w="$4" old; old="$(sed -n "s/^$k=//p" "$ZC/project.conf")"; qset zotero_connector "$k" "$v"; refuses "$d" "$w" qau up zotero_connector; qset zotero_connector "$k" "$old"; }
 refuses "init --profile connector refuses a project directory" 'takes no project directory' qau init "$P" --profile connector
 refuses "init --profile connector refuses another name" "always named 'zotero_connector'" qau init --profile connector --name foo
 refuses "init --profile connector refuses another image" 'must be research' qau init --profile connector --image gis
 refuses "init: a builder named zotero_connector is refused" "'zotero_connector' is reserved" qau init "$P" --name zotero_connector
-check "init --profile connector" qau init --profile connector
+rm -rf "$H/agent-memory"; check "init --profile connector" qau init --profile connector
+check "  ...and the shared memory folder when there is none" test -d "$H/agent-memory/.git"
 check "  ...the share beside the exchange, created; the processor's library" \
   bash -c 'grep -qx "ZOTERO_DIR=$2" "$1" && [ -d "$2" ] && grep -qx "PAPER_LIBRARY_DIR=$3" "$1"' _ "$ZC/project.conf" "$ZD" "$QLIB"
 check "  ...project.env holds only op:// references to its own vault, five of them" \

@@ -69,7 +69,8 @@
    zotero-papers status
    ```
 
-   If `next` says "stopped", nothing was recorded. A `401` means the storage login is wrong; ten missing files in a row usually mean the `url` is.
+   If `next` says "stopped", it says why: the storage refuses the login, the first ten papers all failed (the `url` is probably wrong), or the
+   server does not answer. Papers saved before that stay. Correct the 1Password item, run `agent-up up zotero_connector`, and try again.
 
 5. **Show it to the other two.** Add the `ZOTERO_DIR=` line from `~/.config/agent-containers/zotero_connector/project.conf` to the
    `project.conf` of `paper_processor` and of `research`, then, when each is between batches:

@@ -291,7 +291,7 @@ init_connector(){ # $1 dir (must be empty), $2 --name (must be empty or zotero_c
   [ -z "$3" ] || [ "$3" = research ] || die "--image must be research for the Zotero connector (got: $3)"
   local name="$CONNECTOR" cfg="$CFG_ROOT/$CONNECTOR" rd="$HOME/agent-research" zot lib="" mem="" other
   [ ! -f "$CFG_ROOT/research/project.conf" ] || rd="$(research_dir "$CFG_ROOT/research")"
-  zot="$(dirname "$rd")/zotero"
+  zot="$(dirname "$rd")/zotero-share"   # never "zotero": in a Windows user folder that is Zotero's own data folder
   [ ! -f "$CFG_ROOT/$PROCESSOR/project.conf" ] || lib="$(library_dir "$CFG_ROOT/$PROCESSOR")"
   for other in "$CFG_ROOT"/*/project.conf; do   # the shared memory the builders already use
     [ -f "$other" ] && [ -z "$mem" ] || continue
@@ -331,6 +331,10 @@ CONFEOF
   trap - EXIT
   if [ ! -d "$zot" ]; then
     mkdir -p "$zot" && echo "agent-up: created the Zotero share $zot"
+  fi
+  mem="${mem:-$HOME/agent-memory}"
+  if [ ! -d "$mem" ]; then
+    mkdir -p "$mem" && git -C "$mem" init -q && echo "agent-up: created the shared agent memory repo $mem"
   fi
   cat <<FINALEOF
 agent-up: created $cfg (the Zotero connector)

@@ -30,17 +30,24 @@ library; `research` finds new ones.
 ## Handing over papers
 
 - The owner says once what to process and in what order. Then keep `files/` filled without asking for approval of each list. Without
-  an order from the owner, the most recently added papers go first.
-- To keep it filled without using tokens, run this once, with the owner's choice of papers added:
-  `agent-job start keep-filled -- sh -c 'while :; do zotero-papers index && zotero-papers next 200; sleep 21600; done'`
-  A restart of the container ends it: check `agent-job list` when a session starts, and start it again if it was running before.
-- Report the papers in `files/failed.tsv` to the owner now and then: their files are missing from the storage or broken.
+  an order from the owner, the most recently added papers go first. N in `next N` is the total waiting, not the number to add.
+- To keep it filled without using tokens, run this, with the owner's choice of papers added to `next`:
+  `agent-job start keep-filled-$(date +%m%d-%H%M) -- sh -c 'while :; do zotero-papers index && zotero-papers next 200; sleep 21600; done'`
+  A restart of the container ends it. When a session starts, check `agent-job list`; if it was lost, start it again (the time in the name
+  keeps the old record).
+- Look at `zotero-papers status` when a session starts. It says how the last run ended; a run that failed is tried again every six hours,
+  but a refused login or a wrong address needs the owner.
+- Papers whose files are missing from the storage or broken are in `files/failed.tsv`, and are tried again weekly. Report them to the
+  owner now and then.
 
 ## Duplicates
 
 Count and list them; do not merge. Give for each group the item keys, what differs, and which one you would keep and why.
 `zotero_merge_duplicates` does not record the old item's key, so citations in existing Word documents may no longer find the item.
 How to merge is the owner's decision.
+`zotero_find_duplicates` refuses a library of more than 5,000 items, and one pair can appear under both DOI and title. For the whole library
+work from `index/items.tsv` instead: group by DOI (ignore case and a leading `https://doi.org/`), then by title and year for the rest, and count each
+paper once.
 
 ## Rules
 
