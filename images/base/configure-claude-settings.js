@@ -119,6 +119,28 @@ try {
   console.error(`configure-claude-settings: WARN paper-search not registered: ${e.message}`);
 }
 
+// Zotero: the zotero-mcp server (images/research/zotero), as shipped, in the one container that has a Zotero login (zotero_connector:
+// ZOTERO_API_KEY comes from its project.env). The server reads the logins from its environment; none is written here.
+const ZOTERO_MCP = '/opt/zotero/venv/bin/zotero-mcp';
+try {
+  const claudeJsonPath = path.join(claudeDir, '.claude.json');
+  const claudeJson = fs.existsSync(claudeJsonPath) ? JSON.parse(fs.readFileSync(claudeJsonPath, 'utf8')) : {};
+  const servers = claudeJson.mcpServers || {};
+  const wanted = Boolean(process.env.ZOTERO_API_KEY) && fs.existsSync(ZOTERO_MCP);
+  const had = Object.prototype.hasOwnProperty.call(servers, 'zotero');
+  if (wanted) servers.zotero = { type: 'stdio', command: ZOTERO_MCP, args: ['serve'], env: { ZOTERO_MCP_TOOLSETS: 'duplicates', ZOTERO_NO_CLAUDE: 'true' } };
+  else if (had && servers.zotero.command === ZOTERO_MCP) delete servers.zotero;   // never a server the user added
+  if (wanted || had) {
+    claudeJson.mcpServers = servers;
+    const tmp = `${claudeJsonPath}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(claudeJson, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, claudeJsonPath);
+    if (wanted) console.log(`Registered the zotero MCP server in ${claudeJsonPath}`);
+  }
+} catch (e) {
+  console.error(`configure-claude-settings: WARN zotero not registered: ${e.message}`);
+}
+
 // Unlike settings.json above, this file is left alone if it already exists:
 // it's the same file /claude-hud:configure writes to, so once a volume has
 // one (seeded by us or hand-edited by the user), reapplying our defaults on

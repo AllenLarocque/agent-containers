@@ -270,6 +270,61 @@ broken_claude_json_kept() {  # a registration failure warns, keeps the file, and
   cmp "$pc/x/before" "$pc/x/.claude.json" && jq -e '.permissions.defaultMode == "bypassPermissions"' "$pc/x/settings.json" >/dev/null
 }
 
+# --- zotero-mcp and zotero-papers, against a fake Zotero + WebDAV server on 127.0.0.1 (tests/fixtures/zotero/fake_zotero.py) ---
+zp=$(mktemp -d); python3 /tests/fixtures/zotero/fake_zotero.py --log "$zp/log" > "$zp/port" & zpid=$!
+trap 'kill "$zpid" 2>/dev/null || true' EXIT
+for _ in $(seq 50); do [ ! -s "$zp/port" ] || break; sleep 0.1; done
+zurl="http://127.0.0.1:$(cat "$zp/port")"; zlog=(ZOTERO_API_KEY=test-key ZOTERO_LIBRARY_ID=1 ZOTERO_WEBDAV_USERNAME=me ZOTERO_WEBDAV_PASSWORD=webdav-pass)
+zenv() { env "${zlog[@]}" ZOTERO_API_URL="$zurl" ZOTERO_WEBDAV_URL="$zurl/dav/zotero/" ZOTERO_SHARE="$zp/share" ZOTERO_DONE="$zp/done.tsv" "$@"; }
+zotero_index() {   # both pages, a cell with a tab, no note text, the linked file counted apart
+  zenv zotero-papers index || return 1
+  [ "$(wc -l < "$zp/share/index/items.tsv")" = 121 ] && [ "$(awk -F'\t' 'NF != 12' "$zp/share/index/items.tsv" | wc -l)" = 0 ] || return 1
+  jq -e '.items == 120 and .pdfs == 8 and .linked_pdfs_not_stored_in_zotero == 1' "$zp/share/index/index.json" || return 1
+  grep -q $'^AAAA0005\t.*\tForest/Fire\tBBBB0005\t' "$zp/share/index/items.tsv" || return 1
+  if grep -r "PRIVATE NOTE" "$zp/share"; then return 1; fi
+}
+zotero_next() {   # stops at N; a processed paper goes and is never fetched again; bad papers are listed, not fatal
+  local f="$zp/share/files"
+  zenv zotero-papers next 3 && [ "$(ls "$f" | grep -c '^AAAA')" = 3 ] && [ -f "$f/AAAA0009/BBBB0009.pdf" ] || return 1
+  jq -e '.zotero_key == "AAAA0009" and .files[0].matches_zotero_md5' "$f/AAAA0009/metadata.json" || return 1
+  printf 'key\nAAAA0009\n' > "$zp/done.tsv"
+  zenv zotero-papers next 50 && [ ! -e "$f/AAAA0009" ] && [ "$(ls "$f" | grep -c '^AAAA')" = 5 ] || return 1
+  grep -q '^AAAA0001.*not found' "$f/failed.tsv" && grep -q '^AAAA0002.*not a PDF' "$f/failed.tsv" || return 1
+  zenv zotero-papers status | tee /dev/stderr | grep -q 'done 1, waiting in files/ 5, failed 2, left 0'
+}
+zotero_bad_login() {   # a refused login stops the run and marks no paper as failed
+  local out; if out=$(zenv env ZOTERO_WEBDAV_PASSWORD=wrong ZOTERO_DONE=/nonexistent zotero-papers next 50 --keys - <<< AAAA0009 2>&1); then echo "$out"; return 1; fi
+  echo "$out"; grep -q 'stopped, nothing recorded for AAAA0009' <<< "$out" && ! grep -q AAAA0009 "$zp/share/files/failed.tsv"
+}
+zotero_only_reads() { [ -s "$zp/log" ] && ! grep -v '^GET ' "$zp/log"; }
+zotero_mcp_registered() {   # with the login in the environment only; the registered server starts offline; no value is written down
+  local f d="$zp/c"; mkdir -p "$d"
+  zenv env CLAUDE_CONFIG_DIR="$d" node /usr/local/lib/agent/configure-claude-settings.js "$(command -v node)" || return 1
+  zenv env CODEX_HOME="$d" node /usr/local/lib/agent/configure-codex-config.js || return 1
+  zenv env CODEX_HOME="$d" node /usr/local/lib/agent/configure-codex-config.js || return 1   # twice: added once
+  [ "$(grep -c '^\[mcp_servers.zotero\]' "$d/config.toml")" = 1 ] || return 1
+  /usr/bin/python3 -I -c 'import sys, tomllib; c = tomllib.load(open(sys.argv[1], "rb")); assert "ZOTERO_API_KEY" in c["mcp_servers"]["zotero"]["env_vars"] and c["approval_policy"] == "never"' "$d/config.toml" || return 1
+  if grep -rl -e test-key -e webdav-pass "$d"; then return 1; fi
+  zenv /opt/zotero/venv/bin/python -I - "$d/.claude.json" > "$zp/tools" <<'PY' || return 1
+import asyncio, json, os, sys
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
+cfg = json.load(open(sys.argv[1]))["mcpServers"]["zotero"]
+async def main():
+    async with Client(StdioTransport(cfg["command"], cfg["args"], env={**os.environ, **cfg["env"]})) as c:
+        print("\n".join(t.name for t in await c.list_tools()))
+        print(await c.call_tool("zotero_search_items", {"query": "Paper"}))
+asyncio.run(asyncio.wait_for(main(), 90))
+PY
+  cat "$zp/tools"; grep -qx zotero_find_duplicates "$zp/tools" && grep -qx zotero_get_item_metadata "$zp/tools" && grep -q "Paper" "$zp/tools"
+}
+zotero_mcp_not_elsewhere() {   # no Zotero login, no server; and it goes away when the login does
+  local d="$zp/n"; mkdir -p "$d"; cp "$zp/c/.claude.json" "$d/"
+  CLAUDE_CONFIG_DIR="$d" node /usr/local/lib/agent/configure-claude-settings.js "$(command -v node)" || return 1
+  CODEX_HOME="$d" node /usr/local/lib/agent/configure-codex-config.js || return 1
+  ! grep -q zotero "$d/.claude.json" "$d/config.toml"
+}
+
 check "MANIFEST lists exactly the specs"            manifest_exact
 check "no Ghostscript"                              no_gs
 check "ocrmypdf on PATH, venv python 3.12"          ocrmypdf_venv
@@ -300,4 +355,10 @@ check "RESEARCH_CONTACT_EMAIL reaches Unpaywall; unset still starts" contact_ema
 check "CORE_API_KEY reaches the server; its value is in no Claude config file" core_key_passed
 check "paper-search NOT registered for builders"                    paper_search_not_builder
 check "unreadable .claude.json: kept, settings still written"       broken_claude_json_kept
+check "zotero-papers index"                                         zotero_index
+check "zotero-papers next: limit, done, failed"                     zotero_next
+check "zotero-papers: a refused login stops the run"                zotero_bad_login
+check "zotero-mcp: registered with the login, serves, writes no value down" zotero_mcp_registered
+check "zotero-mcp: not registered without the login"                zotero_mcp_not_elsewhere
+check "only GET requests were made"                                 zotero_only_reads
 [ "$fail" -eq 0 ] && echo "SMOKE research-offline: ALL PASSED" || { echo "SMOKE research-offline: FAILURES"; exit 1; }

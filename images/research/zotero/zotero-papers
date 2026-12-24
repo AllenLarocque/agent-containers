@@ -1,0 +1,263 @@
+#!/opt/zotero/venv/bin/python -I
+"""Index the Zotero library, and save the PDFs of the next papers for the paper processor.
+
+  zotero-papers index        write index/items.tsv, index/attachments.tsv and index/index.json
+  zotero-papers next N       remove the papers already processed from files/, then fill it up to N papers
+       [--keys FILE]           only these item keys, in this order (one per line; - reads stdin)
+       [--collection NAME]     only items in this collection (its full path or its last part)
+       [--tag TAG]             only items with this tag
+       [--retry]               also try papers listed in files/failed.tsv again
+       [--accept-missing]      do not stop after 10 failures in a row
+  zotero-papers status       how many papers are waiting, done, failed and left
+
+It only reads Zotero and the WebDAV storage: zotero-mcp does the talking, with the logins in the environment.
+ZOTERO_SHARE (default /workspace) holds index/ and files/. ZOTERO_DONE (default the paper library's zotero-done.tsv)
+is written by the paper processor: the item key of each finished paper in the first column.
+"""
+import argparse
+import csv
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+SHARE = Path(os.environ.get("ZOTERO_SHARE") or "/workspace")
+DONE = Path(os.environ.get("ZOTERO_DONE") or "/research/_general/paper-library/zotero-done.tsv")
+INDEX, FILES = SHARE / "index", SHARE / "files"
+FAILED = FILES / "failed.tsv"
+ITEM_COLS = ["key", "type", "year", "authors", "title", "journal", "doi", "tags", "collections", "pdfs", "added", "modified"]
+ATT_COLS = ["key", "item", "filename", "link_mode", "content_type", "md5"]
+KEY = re.compile(r"[A-Z0-9]{8}")
+# The paper's own fault, so the next one may still work. Anything else (login, network, server) stops the run.
+PAPER_FAULT = re.compile(r"was not found in WebDAV|not a zip file|contained no files|Unsafe path|file was empty|not a PDF", re.I)
+MAX_IN_A_ROW = 10
+csv.field_size_limit(10_000_000)   # a paper can have thousands of authors
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def cell(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def write_text(path, text):
+    """Replace path in one step, so a reader never sees half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def write_tsv(path, cols, rows):
+    write_text(path, "".join("\t".join(cell(v) for v in r) + "\n" for r in [cols, *([row[c] for c in cols] for row in rows)]))
+
+
+def read_tsv(path):
+    if not path.is_file():
+        return []
+    with open(path, encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE))
+
+
+def read_keys(path):
+    """The item keys in the first column of a file; a header or a comment is not a key."""
+    if path is None or not path.is_file():
+        return []
+    return [k for k in (line.split("\t")[0].strip() for line in path.read_text(encoding="utf-8").splitlines()) if KEY.fullmatch(k)]
+
+
+def is_pdf(data):
+    return data.get("contentType") == "application/pdf" or (data.get("filename") or "").lower().endswith(".pdf")
+
+
+def collection_paths(collections):
+    by_key = {c["key"]: c["data"] for c in collections}
+
+    def path(key):
+        parts = []
+        while key in by_key and len(parts) < 50:
+            parts.append(by_key[key].get("name") or "")
+            key = by_key[key].get("parentCollection")
+        return "/".join(reversed(parts))
+
+    return {key: path(key) for key in by_key}
+
+
+def cmd_index(_args):
+    from zotero_mcp.client import get_web_zotero_client
+    from zotero_mcp.utils import _paginate
+
+    zot = get_web_zotero_client()
+    if zot is None:
+        sys.exit("zotero-papers: ZOTERO_API_KEY and ZOTERO_LIBRARY_ID are not set in this container")
+    collections = collection_paths(_paginate(zot.collections))
+    top = {i["key"]: i for i in _paginate(zot.top)}
+    expected = int(zot.num_items())
+    if len(top) != expected:
+        sys.exit(f"zotero-papers: got {len(top)} items but Zotero counts {expected}. Did the library change meanwhile? Run it again. The old index is kept.")
+    attachments, pdfs, linked = [], {}, 0
+    for a in _paginate(zot.items, itemType="attachment"):
+        d = a["data"]
+        item = d.get("parentItem") or a["key"]   # a PDF without a parent item is its own item
+        attachments.append({"key": a["key"], "item": item, "filename": d.get("filename") or d.get("title"),
+                            "link_mode": d.get("linkMode"), "content_type": d.get("contentType"), "md5": d.get("md5")})
+        if is_pdf(d) and (d.get("linkMode") or "").startswith("imported"):
+            pdfs.setdefault(item, []).append(a["key"])
+        elif is_pdf(d):
+            linked += 1
+    rows = []
+    for key, i in top.items():
+        d = i["data"]
+        year = re.search(r"\b(1[5-9]|20)\d\d\b", f"{(i.get('meta') or {}).get('parsedDate') or ''} {d.get('date') or ''}")
+        names = [c.get("lastName") or c.get("name") or "" for c in d.get("creators") or []]
+        doi = d.get("DOI") or next(iter(re.findall(r"(?im)^DOI:\s*(\S+)", d.get("extra") or "")), "")
+        rows.append({
+            "key": key, "type": d.get("itemType"), "year": year.group(0) if year else "", "authors": "; ".join(n for n in names if n),
+            "title": d.get("title"), "journal": d.get("publicationTitle") or d.get("bookTitle"), "doi": doi,   # a note has no title: its text stays out
+            "tags": "; ".join(t["tag"] for t in d.get("tags") or []),
+            "collections": "; ".join(collections.get(c, c) for c in d.get("collections") or []),
+            "pdfs": " ".join(pdfs.get(key, [])), "added": d.get("dateAdded"), "modified": d.get("dateModified")})
+    rows.sort(key=lambda r: (r["added"] or "", r["key"]), reverse=True)
+    write_tsv(INDEX / "items.tsv", ITEM_COLS, rows)
+    write_tsv(INDEX / "attachments.tsv", ATT_COLS, attachments)
+    info = {"written": now(), "items": len(rows), "items_with_pdf": sum(1 for r in rows if r["pdfs"]),
+            "pdfs": sum(len(p) for p in pdfs.values()), "linked_pdfs_not_stored_in_zotero": linked}
+    write_text(INDEX / "index.json", json.dumps(info, indent=2) + "\n")
+    print(json.dumps(info, indent=2))
+
+
+def load_index():
+    rows = read_tsv(INDEX / "items.tsv")
+    if not rows:
+        sys.exit(f"zotero-papers: no index in {INDEX}: run zotero-papers index first")
+    return rows
+
+
+def waiting():
+    return {p.name for p in FILES.iterdir() if p.is_dir() and KEY.fullmatch(p.name)} if FILES.is_dir() else set()
+
+
+def fetch(row, attachments):
+    """Save one paper's PDFs as files/<item key>/, all or nothing. Returns None, or why the paper cannot be used."""
+    from zotero_mcp.client import download_attachment_file
+
+    with tempfile.TemporaryDirectory(dir=FILES, prefix=".tmp-") as tmp:
+        ready = Path(tmp) / "ready"
+        ready.mkdir()
+        saved = []
+        for key in row["pdfs"].split():
+            att = attachments.get(key, {})
+            got = download_attachment_file(key, Path(tmp) / key, att.get("filename") or f"{key}.pdf")
+            if got.path is None:
+                why = "; ".join(got.errors) or "no source for the file"
+                if PAPER_FAULT.search(why):
+                    return f"{key}: {why}"
+                sys.exit(f"zotero-papers: stopped, nothing recorded for {row['key']}: {why}")
+            data = Path(got.path).read_bytes()
+            if b"%PDF" not in data[:1024]:
+                return f"{key}: not a PDF"
+            (ready / f"{key}.pdf").write_bytes(data)
+            saved.append({"key": key, "file": f"{key}.pdf", "original_name": att.get("filename"),
+                          "sha256": hashlib.sha256(data).hexdigest(),
+                          "matches_zotero_md5": hashlib.md5(data).hexdigest() == att["md5"] if att.get("md5") else None})
+        write_text(ready / "metadata.json", json.dumps({"zotero_key": row["key"], **{c: row[c] for c in ITEM_COLS[1:]},
+                                                        "files": saved, "saved": now()}, indent=2, ensure_ascii=False) + "\n")
+        ready.rename(FILES / row["key"])
+    return None
+
+
+def cmd_next(args):
+    rows = load_index()
+    by_key = {r["key"]: r for r in rows}
+    if args.keys:
+        text = sys.stdin.read() if args.keys == "-" else Path(args.keys).read_text(encoding="utf-8")
+        wanted = [k for k in (line.split("\t")[0].strip() for line in text.splitlines()) if KEY.fullmatch(k)]
+        unknown = [k for k in wanted if k not in by_key]
+        if unknown:
+            print(f"not in the index: {' '.join(unknown)}")
+        rows = [by_key[k] for k in dict.fromkeys(wanted) if k in by_key]
+    if args.collection:
+        want = args.collection.casefold()
+        rows = [r for r in rows if any(c.casefold() == want or c.casefold().endswith("/" + want) for c in r["collections"].split("; "))]
+    if args.tag:
+        rows = [r for r in rows if args.tag.casefold() in (t.casefold() for t in r["tags"].split("; "))]
+    FILES.mkdir(parents=True, exist_ok=True)
+    for left in FILES.glob(".tmp-*"):   # from a run that was killed
+        shutil.rmtree(left, ignore_errors=True)
+    done = set(read_keys(DONE))
+    removed = waiting() & done
+    for key in removed:
+        shutil.rmtree(FILES / key)
+    have = waiting()
+    failed = {r["key"]: r for r in read_tsv(FAILED)}
+    queue = [r for r in rows if r["pdfs"] and r["key"] not in done and r["key"] not in have and (args.retry or r["key"] not in failed)]
+    attachments = {a["key"]: a for a in read_tsv(INDEX / "attachments.tsv")}
+    saved, in_a_row = 0, []
+
+    def save_failed():
+        write_tsv(FAILED, ["key", "title", "why", "when"], failed.values())
+
+    # Failures are recorded only once something works again: a wrong address makes every paper look missing.
+    for row in queue:
+        if len(have) + saved >= args.n:
+            break
+        why = fetch(row, attachments)
+        if why is None:
+            saved += 1
+            failed.pop(row["key"], None)
+        else:
+            in_a_row.append({"key": row["key"], "title": row["title"], "why": why, "when": now()})
+            if len(in_a_row) >= MAX_IN_A_ROW and not args.accept_missing:
+                sys.exit(f"zotero-papers: stopped after {MAX_IN_A_ROW} failures in a row, not recorded. Last: {why}\n"
+                         "Check the WebDAV address. If these files really are missing, run it again with --accept-missing.")
+            if not args.accept_missing:
+                continue
+        failed.update((f["key"], f) for f in in_a_row)
+        in_a_row = []
+        save_failed()
+    failed.update((f["key"], f) for f in in_a_row)
+    save_failed()
+    print(f"saved {saved}, removed {len(removed)} already processed, waiting now {len(waiting())}, failed so far {len(failed)}")
+
+
+def cmd_status(_args):
+    rows = load_index()
+    done, failed, have = set(read_keys(DONE)), {r["key"] for r in read_tsv(FAILED)}, waiting()
+    pdf = {r["key"] for r in rows if r["pdfs"]}
+    print(f"items {len(rows)}, with a PDF {len(pdf)}: done {len(pdf & done)}, waiting in files/ {len(have - done)}, "
+          f"failed {len((pdf & failed) - done)}, left {len(pdf - done - have - failed)}")
+
+
+def count(text):
+    n = int(text)
+    if not 1 <= n <= 1000:
+        raise argparse.ArgumentTypeError("give a number from 1 to 1000")
+    return n
+
+
+def main():
+    p = argparse.ArgumentParser(prog="zotero-papers", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("index").set_defaults(run=cmd_index)
+    sub.add_parser("status").set_defaults(run=cmd_status)
+    n = sub.add_parser("next")
+    n.add_argument("n", type=count)
+    n.add_argument("--keys")
+    n.add_argument("--collection")
+    n.add_argument("--tag")
+    n.add_argument("--retry", action="store_true")
+    n.add_argument("--accept-missing", action="store_true")
+    n.set_defaults(run=cmd_next)
+    args = p.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()
