@@ -323,8 +323,8 @@ CONFEOF
 agent-up: created $cfg (the shared paper processor: no secrets, no 1Password vault)
 Next (docs/runbooks/paper-processor.md):
   1. pin the image: agent-up update $name
-  2. an existing paper library: stop the research container and move it as the runbook says (steps 3 to 5)
-  3. agent-up up $name; then log in once: agent-up shell $name -> claude, codex login --device-auth
+  2. an existing paper library: stop the research container and move it as the runbook says (steps 3 to 7)
+  3. no existing library: agent-up up $name; then log in once: agent-up shell $name -> claude, codex login --device-auth
   4. agent-up pair $name
 FINALEOF
 }
@@ -503,7 +503,7 @@ check_library(){ # only up and config: an existing folder apart from the exchang
   while IFS= read -r what; do
     path="${what#*|}"; what="${what%%|*}"
     ! overlaps "$real" "$path" || die "PAPER_LIBRARY_DIR ($real) overlaps $what ($path): use a separate folder"
-  done < <(protected_paths; [ ! -d "$rd" ] || printf 'RESEARCH_DIR|%s\n' "$(cd "$rd" && pwd -P)")
+  done < <(protected_paths; printf 'RESEARCH_DIR|%s\n' "$(canon_path "$rd")")   # it may not exist yet: up creates it
   for other in "$CFG_ROOT/research" "$CFG_ROOT/$PROCESSOR"; do   # the two containers must see the same library
     [ "$other" != "$1" ] && [ -f "$other/project.conf" ] || continue
     path="$(library_dir "$other")"
@@ -1492,7 +1492,7 @@ cmd_up(){
   check_digest "$cfg/compose.yaml" "$name"
   if [ "$(profile "$cfg")" = research ]; then check_research_env "$cfg"; elif needs_op "$cfg"; then check_project_env "$cfg/project.env"; fi   # processor: check_processor
   check_mounts "$cfg"
-  if [ "$(profile "$cfg")" = research ] || research_on "$cfg"; then mkdir -p "$(research_dir "$cfg")"; fi
+  if [ "$(profile "$cfg")" = research ] || [ "$(profile "$cfg")" = processor ] || research_on "$cfg"; then mkdir -p "$(research_dir "$cfg")"; fi
   check_research_overlaps "$cfg"   # BEFORE any project subfolder is created
   if shared_inputs_on "$cfg"; then shared_inputs_dirs "$cfg"; fi
   if [ "$(profile "$cfg")" = research ]; then

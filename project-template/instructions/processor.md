@@ -31,9 +31,9 @@ backlog worked through over months without having to approve each list.
 
 ## Git
 
-The library is a local git repository. If it is not one yet, run `git init` there, set an identity for this
-repository only (`git config user.name paper_processor`, `git config user.email paper_processor@localhost`), and
-ignore page images and other large generated files in `.gitignore`. Commit after each batch or run, and add only the
+The library is a local git repository. If it is not one yet, run `git init` there and ignore page images and other large
+generated files in `.gitignore`. If `git config user.email` prints nothing, set an identity for this repository only:
+`git config user.name paper_processor` and `git config user.email paper_processor@localhost`. Commit after each batch or run, and add only the
 files you changed. Never add a remote and never push.
 
 ## At the end of a run

@@ -45,12 +45,13 @@ Stop at the end of a batch: step 4 copies the library, so nothing may be writing
 4. **Stop the research container, copy the library, and compare every file.**
 
    ```bash
-   agent-up stop research
-   cp -a "$OLD/." "$NEW/"
-   diff -r --no-dereference "$OLD" "$NEW" && echo SAME
+   if [ -n "$(ls -A "$NEW")" ]; then echo "STOP: $NEW is not empty"; else
+     agent-up stop research && cp -a "$OLD/." "$NEW/" && diff -r --no-dereference "$OLD" "$NEW" && echo SAME
+   fi
    ```
 
-   Go on only if it prints `SAME`.
+   Go on only if it prints `SAME`. If it says `STOP`, there is already a library there: copying would overwrite it. Look at what
+   it holds first.
 
 5. **Show the library to the research container.** Add this line to
    `~/.config/agent-containers/research/project.conf`, with the path that `echo "$NEW"` prints:
@@ -68,11 +69,11 @@ Stop at the end of a batch: step 4 copies the library, so nothing may be writing
    agent-up pair paper_processor
    ```
 
-7. **Check.** The first command must fail with "Read-only file system", the second must succeed:
+7. **Check.** The first command must fail with "Read-only file system", the second must print `OK`:
 
    ```bash
    docker exec -u agent research-agent-1 touch /research/_general/paper-library/x
-   docker exec -u agent paper_processor-agent-1 sh -c 'touch x.tmp && rm x.tmp'
+   docker exec -u agent paper_processor-agent-1 sh -c 'f=$(mktemp -p .) && rm "$f" && echo OK'
    ```
 
 The old copy stays on the host, hidden behind the new one in both containers. Delete its contents only once you are happy with
@@ -95,12 +96,9 @@ Set `OLD` and `NEW` as in step 3, then put the library back in the exchange. The
 overwritten:
 
 ```bash
-agent-up stop paper_processor
-agent-up stop research
-mv "$OLD" "$NEW.old-copy"
-mkdir "$OLD"
-cp -a "$NEW/." "$OLD/"
-diff -r --no-dereference "$NEW" "$OLD" && echo SAME
+agent-up stop paper_processor && agent-up stop research &&
+  mv -T --no-clobber "$OLD" "$NEW.old-copy" && mkdir "$OLD" &&
+  cp -a "$NEW/." "$OLD/" && diff -r --no-dereference "$NEW" "$OLD" && echo SAME
 ```
 
 If it prints `SAME`, remove the `PAPER_LIBRARY_DIR` line from the research config and run `agent-up up research`.

@@ -2766,6 +2766,12 @@ uset research ghcr.io/allenlarocque/spades-base "$OLD1"; uidle research; : > "$O
 rout="$(aun update research 2>&1)" && rc=0 || rc=$?
 check "update research only: signed out is fine, op never called" \
   bash -c '[ "$1" -eq 0 ] && [ ! -s "$2" ] && grep -q "research" <<<"$3"' _ "$rc" "$OPLOG" "$rout"
+mkdir -p "$T/pq/research" "$T/pq/lib"; au init --profile processor >/dev/null; sed -i "s|^RESEARCH_DIR=.*|RESEARCH_DIR=$T/pq/research|; s|^PAPER_LIBRARY_DIR=.*|PAPER_LIBRARY_DIR=$T/pq/lib|" "$UR/paper_processor/project.conf"
+uset paper_processor ghcr.io/allenlarocque/spades-base "$OLD1"; uidle paper_processor; : > "$OPLOG"; : > "$DLOG"
+rout="$(aun update paper_processor 2>&1)" && rc=0 || rc=$?
+check "update paper_processor: signed out is fine, pinned and restarted, op never called" \
+  bash -c '[ "$1" -eq 0 ] && [ ! -s "$2" ] && grep -q "paper_processor: updated" <<<"$3" && grep -q "sha256:$4" "$5" && grep -q "^ARGS: compose .* -p paper_processor up -d" "$6"' _ "$rc" "$OPLOG" "$rout" "$BASED" "$(ucfg paper_processor)" "$DLOG"
+rm -rf "$UR/paper_processor"
 rm -f "$T/OP_SIGNED_OUT" "$T/OP_NEEDS_SESSION"
 
 # op not installed: a PATH of symlinks to the system tools, without the op stub (skipped if op is still found)
@@ -2883,7 +2889,9 @@ check "  ...the exchange is read-only" test "$(mnt "$QO" "$QRD" /research)" = ro
 check "  ...the library is read-write" test "$(mnt "$QO" "$QLIB" "$QT")" = rw
 check "  ...the folder it is mounted over exists in the exchange" test -d "$QRD/_general/paper-library"
 check "  ...no research firewall switch (allowlist mode)" bash -c '[ ! -e "$1/profile" ] && ! grep -q "/etc/firewall/profile" "$1/research.yaml"' _ "$QCFG/.generated"
-check "  ...T3 and the shell start in the library" grep -qF "T3_PROJECT_DIR: $QT " "$QO"
+check "  ...T3 starts in the library" grep -qF "T3_PROJECT_DIR: $QT " "$QO"
+: > "$DLOG"; qau shell paper_processor >/dev/null 2>&1 || true
+check "  ...and so does the shell" grep -qxF "ARGS: exec -it -u agent -w $QT paper_processor-agent-1 zsh" "$DLOG"
 check "  ...its own instructions" cmp -s "$QCFG/.generated/agent-instructions.md" "$ROOT/project-template/instructions/processor.md"
 check "  ...no secret names passed through" grep -qx "    environment: \[\]" "$QCFG/.generated/env-passthrough.yaml"
 for k in RESEARCH RSTUDIO SHARED_INPUTS FTP_HOSTS GOOGLE_DRIVE; do
@@ -2896,6 +2904,11 @@ done
 qset paper_processor PAPER_LIBRARY_DIR "$T/nolib"; refuses "up paper_processor refuses a missing library" 'PAPER_LIBRARY_DIR not found' qau up paper_processor
 qset paper_processor PAPER_LIBRARY_DIR rel; refuses "up paper_processor refuses a relative library" 'absolute path' qau up paper_processor
 qset paper_processor PAPER_LIBRARY_DIR; refuses "up paper_processor needs PAPER_LIBRARY_DIR" 'is not set' qau up paper_processor
+qset paper_processor PAPER_LIBRARY_DIR "$QLIB"; qset paper_processor RESEARCH_DIR "$QLIB/not/yet"
+refuses "up paper_processor refuses a RESEARCH_DIR inside the library that does not exist yet" 'overlaps' qau up paper_processor
+qset paper_processor RESEARCH_DIR "$QR/notyet"
+refuses "up paper_processor refuses a RESEARCH_DIR inside the config root that does not exist yet" 'overlaps' qau up paper_processor
+rmdir "$QR/notyet" 2>/dev/null || true; qset paper_processor RESEARCH_DIR "$QRD"; qset paper_processor PAPER_LIBRARY_DIR
 check "stop paper_processor works without it" qau stop paper_processor
 qset paper_processor PAPER_LIBRARY_DIR "$QLIB"
 rmdir "$QRD/_general/paper-library"; ln -s /etc "$QRD/_general/paper-library"
