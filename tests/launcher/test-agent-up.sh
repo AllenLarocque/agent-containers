@@ -1647,8 +1647,9 @@ OVR
           -f "$RCFG/.generated/t3-connect.yaml" -f "$RCFG/.generated/research.yaml" -f "$RCFG/.generated/rstudio.yaml" -f "$RCFG/.generated/ftp.yaml" -f "$RCFG/.generated/google-drive.yaml" -f "$RCFG/.generated/hostname.yaml" -f "$RCFG/.generated/restart.yaml" -f "$T/override.yaml" --project-directory "$RCFG" -p research "$@"; }
   # The agent (uid 1000) writes into the project dir (e.g. RStudio's .Rproj.user): hand $T back to the
   # runner before removing it, or the EXIT trap's rm fails and turns a passing run into exit 1.
+  dns_down(){ docker rm -f agentup-dns-test >/dev/null 2>&1 || true; docker network rm agentup-dns-test >/dev/null 2>&1 || true; }
   reclaim(){ docker run --rm -u root -v "$T:/t" "$TEMPLATE_IMAGE" chown -R "$(id -u):$(id -g)" /t >/dev/null 2>&1 || true; }
-  trap 'dc down -v >/dev/null 2>&1 || true; rdc down -v >/dev/null 2>&1 || true; reclaim; rm -rf "$T"' EXIT
+  trap 'dns_down; dc down -v >/dev/null 2>&1 || true; rdc down -v >/dev/null 2>&1 || true; reclaim; rm -rf "$T"' EXIT
   for v in require-cache-shared npm-cache-shared; do
     docker volume inspect "$v" >/dev/null 2>&1 || docker volume create "$v" >/dev/null
   done
@@ -1884,14 +1885,14 @@ OVR
   printf 'www.python.org\nwww.rust-lang.org\nwww.cloudflare.com\nwww.mozilla.org\n' > "$T/dns-allow.txt"
   DVOL=(-v "$ROOT/tests:/tests:ro" -v "$T/dns-allow.txt:/etc/firewall/allowlist.d/50-project.txt:ro")
   [ "$GH_META_BEHAV" = 0 ] || DVOL+=(-v "$GH_META_ABS:/etc/firewall/github-meta.json:ro")
-  docker network create agentup-dns-test >/dev/null
-  DID="$(docker run -d --network agentup-dns-test --dns "$DUP" --cap-add NET_ADMIN --cap-add NET_RAW "${DVOL[@]}" "$TEMPLATE_IMAGE" sleep infinity)"
+  dns_down; docker network create agentup-dns-test >/dev/null
+  DID="$(docker run -d --name agentup-dns-test --network agentup-dns-test --dns "$DUP" --cap-add NET_ADMIN --cap-add NET_RAW "${DVOL[@]}" "$TEMPLATE_IMAGE" sleep infinity)"
   check "explicit Docker DNS: Docker asks $DUP from inside the container" docker exec "$DID" grep -qF "# ExtServers: [$DUP]" /etc/resolv.conf
   check "explicit Docker DNS: the firewall starts" docker exec "$DID" sudo /usr/local/bin/init-firewall.sh
   check "  ...and again (re-run)" docker exec "$DID" sudo /usr/local/bin/init-firewall.sh
   check "  ...exact rules: that server for uid 0 only" docker exec -u root -e EXPECT_UPSTREAM=127.0.0.11 -e EXPECT_DOCKER_DNS="$DUP" "$DID" bash /tests/firewall/test-firewall.sh
   check "  ...the agent cannot use it" bash -c 'o=$(docker exec -u agent -e EXPECT_UPSTREAM=127.0.0.11 -e REQUIRE_DOCKER_DNS=1 "$1" bash /tests/firewall/test-agent-egress.sh 2>&1); rc=$?; echo "$o"; [ "$rc" = 0 ] && grep -qF "agent cannot query Docker'"'"'s DNS server $2 (UDP)" <<<"$o"' _ "$DID" "$DUP"
-  docker rm -f "$DID" >/dev/null 2>&1 || true; docker network rm agentup-dns-test >/dev/null 2>&1 || true
+  dns_down
 else
   echo "SKIP: behavioural sandbox checks (set TEMPLATE_IMAGE to a built image; CI does)"
 fi

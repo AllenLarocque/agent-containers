@@ -31,9 +31,9 @@
 #     names (one server=/<domain>/ line each, no default server), so other names get REFUSED: no DNS
 #     tunnelling through arbitrary domains. Root does not get upstream DNS either: the one setup
 #     lookup (api.github.com) runs under the dnsmasq uid via setpriv.
-#     One exception, only when the Docker host sets DNS servers explicitly (`dns` in daemon.json, or --dns): Docker
-#     then sends what 127.0.0.11 is asked on from INSIDE this network namespace, as uid 0. Uid 0 may reach exactly
-#     those servers on port 53; every other uid is rejected. Nothing in the container runs as root on the agent's behalf.
+#     One exception, only when Docker lists servers it asks from INSIDE this network namespace, as uid 0 (`dns` in daemon.json
+#     or --dns; on Docker 26 and 27 also the host's own servers): uid 0 may reach exactly those servers on port 53. Every other
+#     uid is rejected, in research mode too (the agent is uid 1000; its only sudo command is this script).
 #   - ONE inbound exception: the T3 Code server (tcp 3773), from the container's gateway only (the
 #     Docker host; compose publishes it on the host's 127.0.0.1). VS Code attaches via `docker exec`.
 #     A second one ONLY where the owner enabled RStudio Server (below): tcp 8787, same pattern.
