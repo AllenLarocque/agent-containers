@@ -18,6 +18,12 @@ may post is one GitHub issue for a serious security finding that no pin change c
 > they must change together, by the owner, so half a bump would break the build. Leave
 > `images/fetcher/` alone. This note does not change any step below.
 
+> **Not covered yet (Zotero).** The `zotero-mcp` pin in `images/research/zotero/python.txt` is NOT part of the weekly bundle yet. Do not
+> bump or edit it. In your report, say so if <https://github.com/54yyyu/zotero-mcp/releases> has a newer release than the version named there.
+> Its 0.18.1 (PyPI, container images, and git tags `v0.18.1` and `v0.18.2`) carried malware, published from the maintainer's stolen account on
+> 2026-12-10 (GHSA-997x-r2vh-w8r5, upstream issue #955). The pin, 0.18.0 at commit `7e5c5b94`, is from before that. A later version needs
+> the owner's go, after its changes have been read. Always pin a commit, never a version from PyPI.
+
 > **Not covered yet (paper discovery).** The `paper-search-mcp` pin in
 > `images/research/paper-tools/python.txt` is a commit SHA (upstream has no tagged releases) and is
 > NOT part of the weekly bundle. Do not read, bump or edit it. A bump means the owner chooses a newer
