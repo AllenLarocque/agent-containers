@@ -1,0 +1,4 @@
+# The Zotero MCP server, as shipped (docs/specs/2026-12-23-zotero-and-paper-processor-design.md). Pinned to the commit of v0.18.0
+# (2026-12-09). Its own venv, apart from the paper tools'. No extras: no semantic search, no PyMuPDF.
+# To update: read its CHANGELOG, change the commit here, and let the offline smoke run.
+zotero-mcp-server @ git+https://github.com/54yyyu/zotero-mcp@7e5c5b9446db62294dcf77d6d1179b22f29d694c
