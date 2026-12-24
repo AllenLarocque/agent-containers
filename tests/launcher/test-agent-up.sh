@@ -199,9 +199,9 @@ noleft(){ local f; for f in "$CFGROOT"/.init.*; do [ -e "$f" ] && return 1; done
 refuses "refusal: missing dir (again)" 'project directory not found' au init "$T/nope"
 refuses "refusal: research with a project dir (again)" 'takes no project directory' au init "$P" --profile research --name zz
 refuses "refusal: a builder named research" "'research' is reserved" au init "$P" --name research
-refuses "refusal: an unknown profile" 'builder, research or fetcher' au init "$P" --profile foo --name zz
+refuses "refusal: an unknown profile" 'builder, research, processor or fetcher' au init "$P" --profile foo --name zz
 refuses "refusal: unknown image (again)" 'base, gis or bio' au init "$P" --image foo --name zz
-refuses "refusal: a builder with --image research" 'research container only' au init "$P" --image research --name zz
+refuses "refusal: a builder with --image research" 'research container and the paper processor only' au init "$P" --image research --name zz
 refuses "--image foo still refused" '--image must be' au init "$P" --image foo --name zz
 check "no .init.* leftovers after refusals and successes" noleft
 check "no config dir for refused inits" test ! -e "$CFGROOT/zz"
@@ -226,8 +226,8 @@ refuses "up refuses the old placeholder spelling too" 'not pinned to a real dige
 sed -i "s/REPLACE_WITH_DIGEST_FROM_digests.md/$H64/" "$CFG/compose.yaml"
 cp "$CFG/compose.yaml" "$T/compose-img.bak"
 sed -i -E "s|^( *image: *).*|\\1ghcr.io/allenlarocque/spades-research@sha256:$H64|" "$CFG/compose.yaml"
-refuses "up refuses a builder pinned to spades-research" 'spades-research is for the research container only' au up "$NAME"
-refuses "config refuses a builder pinned to spades-research" 'spades-research is for the research container only' au config "$NAME"
+refuses "up refuses a builder pinned to spades-research" 'spades-research is for the research container and the paper processor only' au up "$NAME"
+refuses "config refuses a builder pinned to spades-research" 'spades-research is for the research container and the paper processor only' au config "$NAME"
 cp "$T/compose-img.bak" "$CFG/compose.yaml"
 TOK=""; : > "$OPLOG"; : > "$DLOG"
 check "up with no token: reads the project's own service-account item and starts" au up "$NAME"
@@ -2852,6 +2852,74 @@ refuses "pair: default wait is 180 s" "did not answer within 180 s" env -u OP_SE
 rm -f "$T/PAIR_FAILS" "$T/pair.count"
 
 check "Dockerfile sets an integer T3_PROTOCOL" grep -Eq '^ENV T3_PROTOCOL=[0-9]+$' "$ROOT/images/base/Dockerfile"
+
+# ---- processor profile: the ONE shared paper processor + the paper library (docs/specs/2026-12-23-zotero-and-paper-processor-design.md)
+# Its own config root ($QR) and research root ($QRD).
+QR="$T/pcfg"; QRD="$T/pshared/research"; QLIB="$T/pshared/paper-library"; QCFG="$QR/paper_processor"; QO="$QCFG/.generated/research.yaml"
+QT=/research/_general/paper-library; RI="$ROOT/project-template/instructions"
+mkdir -p "$QRD/projx"/{briefs,reports,downloads}; QOWN=()
+qau(){ local AMBIENT=(AGENT_CONTAINERS_CONFIG="$QR" "${QOWN[@]}"); au "$@" </dev/null; }
+qset(){ sed -i "/^$2=/d" "$QR/$1/project.conf"; [ -z "${3+x}" ] || echo "$2=$3" >> "$QR/$1/project.conf"; }   # $1 project, $2 key, [$3 value]
+mnt(){ grep -A3 -F "source: \"$2\"" "$1" | grep -A1 -F "target: \"$3\"" | grep -q 'read_only: true' && echo ro || { grep -A1 -F "source: \"$2\"" "$1" | grep -qF "target: \"$3\"" && echo rw || echo none; }; }   # $1 overlay, $2 source, $3 target
+qau init --profile research >/dev/null; qset research RESEARCH_DIR "$QRD"
+refuses "init --profile processor refuses a project directory" 'takes no project directory' qau init "$P" --profile processor
+refuses "init --profile processor refuses another name" "always named 'paper_processor'" qau init --profile processor --name foo
+refuses "init --profile processor refuses another image" 'must be research' qau init --profile processor --image gis
+refuses "init: a builder named paper_processor is refused" "'paper_processor' is reserved" qau init "$P" --name paper_processor
+check "init --profile processor" qau init --profile processor
+check "  ...exactly compose.yaml, project.conf and allowlist (no project.env)" test "$(ls -A "$QCFG" | sort | tr '\n' ' ')" = "allowlist compose.yaml project.conf "
+check "  ...RESEARCH_DIR from the research config, the library beside it, created" \
+  bash -c 'grep -qx "RESEARCH_DIR=$2" "$1" && grep -qx "PAPER_LIBRARY_DIR=$3" "$1" && [ -d "$3" ]' _ "$QCFG/project.conf" "$QRD" "$QLIB"
+check "  ...compose: spades-research, the allowlist, and no builder mounts" \
+  bash -c 'grep -q "spades-research@sha256:REPLACE_WITH_DIGEST" "$1" && grep -q "50-project.txt" "$1" && ! sed "s/#.*//" "$1" | grep -Eq "PROJECT_DIR|SPADES_AI_DIR|AGENT_MEMORY_DIR|-shared|/etc/firewall/profile"' _ "$QCFG/compose.yaml"
+refuses "init --profile processor never overwrites" 'already exists' qau init --profile processor
+refuses "up paper_processor refuses the placeholder digest" 'not pinned to a real digest' qau up paper_processor
+sed -i "s/REPLACE_WITH_DIGEST/$H64/" "$QCFG/compose.yaml" "$QR/research/compose.yaml"
+: > "$DLOG"; rm -f "$OPLOG"; QOWN=(OP_SERVICE_ACCOUNT_TOKEN=owner-op-token)
+check "up paper_processor" qau up paper_processor
+QOWN=()
+check "  ...never runs op, and compose gets no owner token" bash -c '[ ! -e "$1" ] && grep -q "^ARGS: compose .* -p paper_processor .*up -d\|^ARGS: compose .* -p paper_processor up -d" "$2" && ! grep -q owner-op-token "$2"' _ "$OPLOG" "$DLOG"
+check "  ...the exchange is read-only" test "$(mnt "$QO" "$QRD" /research)" = ro
+check "  ...the library is read-write" test "$(mnt "$QO" "$QLIB" "$QT")" = rw
+check "  ...the folder it is mounted over exists in the exchange" test -d "$QRD/_general/paper-library"
+check "  ...no research firewall switch (allowlist mode)" bash -c '[ ! -e "$1/profile" ] && ! grep -q "/etc/firewall/profile" "$1/research.yaml"' _ "$QCFG/.generated"
+check "  ...T3 and the shell start in the library" grep -qF "T3_PROJECT_DIR: $QT " "$QO"
+check "  ...its own instructions" cmp -s "$QCFG/.generated/agent-instructions.md" "$ROOT/project-template/instructions/processor.md"
+check "  ...no secret names passed through" grep -qx "    environment: \[\]" "$QCFG/.generated/env-passthrough.yaml"
+for k in RESEARCH RSTUDIO SHARED_INPUTS FTP_HOSTS GOOGLE_DRIVE; do
+  qset paper_processor "$k" 1; refuses "up paper_processor refuses $k" "$k in .*not used by the paper processor" qau up paper_processor; qset paper_processor "$k"
+done
+echo 'GH_TOKEN=op://x/y/z' > "$QCFG/project.env"; refuses "up paper_processor refuses a project.env with keys" 'holds no secrets' qau up paper_processor; rm "$QCFG/project.env"
+for v in "$QRD/_general/paper-library" "$T/pshared" "$QR"; do
+  qset paper_processor PAPER_LIBRARY_DIR "$v"; refuses "up paper_processor refuses the library at ${v#"$T"/}" 'overlaps' qau up paper_processor
+done
+qset paper_processor PAPER_LIBRARY_DIR "$T/nolib"; refuses "up paper_processor refuses a missing library" 'PAPER_LIBRARY_DIR not found' qau up paper_processor
+qset paper_processor PAPER_LIBRARY_DIR rel; refuses "up paper_processor refuses a relative library" 'absolute path' qau up paper_processor
+qset paper_processor PAPER_LIBRARY_DIR; refuses "up paper_processor needs PAPER_LIBRARY_DIR" 'is not set' qau up paper_processor
+check "stop paper_processor works without it" qau stop paper_processor
+qset paper_processor PAPER_LIBRARY_DIR "$QLIB"
+rmdir "$QRD/_general/paper-library"; ln -s /etc "$QRD/_general/paper-library"
+refuses "up paper_processor refuses a symlink where the library is mounted" 'is a symlink' qau up paper_processor; rm "$QRD/_general/paper-library"
+check "up research without PAPER_LIBRARY_DIR: as before" qau up research
+check "  ...no library mount, no library instructions" bash -c '! grep -q paper-library "$1/research.yaml" && cmp -s "$1/agent-instructions.md" "$2"' _ "$QR/research/.generated" "$RI/research.md"
+qset research PAPER_LIBRARY_DIR "$QLIB"
+check "up research with PAPER_LIBRARY_DIR" qau up research
+check "  ...the library is read-only, mounted after its parent" \
+  bash -c '[ "$1" = ro ] && [ "$(grep -n "target: \"/research/_general\"" "$2" | cut -d: -f1)" -lt "$(grep -n "target: \"/research/_general/paper-library\"" "$2" | cut -d: -f1)" ]' _ "$(mnt "$QR/research/.generated/research.yaml" "$QLIB" "$QT")" "$QR/research/.generated/research.yaml"
+check "  ...the library instructions are added" grep -qxF "## The paper library" "$QR/research/.generated/agent-instructions.md"
+mkdir -p "$T/lib2"; qset research PAPER_LIBRARY_DIR "$T/lib2"
+check "a different library in the two configs is a warning" bash -c 'grep -q "WARNING: PAPER_LIBRARY_DIR differs" <<<"$1"' _ "$(qau up research 2>&1)"
+qset research PAPER_LIBRARY_DIR "$QLIB"
+sed -i 's/^PROFILE=.*/PROFILE=builder/; s/^IMAGE=.*/IMAGE=gis/' "$QCFG/project.conf"; : > "$QCFG/project.env"
+refuses "a builder config named paper_processor is refused" 'reserved for the shared paper processor' qau up paper_processor
+sed -i 's/^PROFILE=.*/PROFILE=processor/; s/^IMAGE=.*/IMAGE=research/' "$QCFG/project.conf"; rm "$QCFG/project.env"
+if docker compose version >/dev/null 2>&1; then
+  QJ="$(AMBIENT=(AGENT_CONTAINERS_CONFIG="$QR"); cd "$T" && aureal config paper_processor --format json)"
+  check "rendered (processor): exchange ro, library rw, allowlist ro, working folder = the library" \
+    jq -e --arg rd "$QRD" --arg lib "$QLIB" --arg t "$QT" '.services.agent as $a | ($a.volumes | map({(.target): .}) | add) as $v
+      | $v["/research"].source == $rd and $v["/research"].read_only and $v[$t].source == $lib and (($v[$t].read_only // false) | not)
+      and $v["/etc/firewall/allowlist.d/50-project.txt"].read_only and $a.working_dir == $t and $a.environment.T3_PROJECT_DIR == $t' <<<"$QJ"
+fi
 
 # ---- END OF SECTIONS (later tasks insert above this line)
 [ "$fail" -eq 0 ] && echo "LAUNCHER: ALL PASSED" || { echo "LAUNCHER: FAILURES"; exit 1; }

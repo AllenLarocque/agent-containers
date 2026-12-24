@@ -321,7 +321,7 @@ agent-up pair research                    # T3 Code for the research container (
 ```
 
 The research container runs the `spades-research` image: `spades-gis` plus a PDF-tool installer.
-The PDF tools come in stage 2; none are installed yet, so the agent reads PDFs with its built-in reader. Only the research container may use it (`IMAGE=research`); builders are refused.
+The PDF tools come in stage 2; none are installed yet, so the agent reads PDFs with its built-in reader. Only the research container and the paper processor may use it (`IMAGE=research`); builders are refused.
 `agent-up init --profile research` sets this by default.
 
 **Migrating an existing research config.** In this order:
@@ -417,6 +417,15 @@ container that reaches it could bypass the machine user and the fence), and read
 (`RESEARCH` absent = 0). To opt in, add `RESEARCH=1` (and, only if you moved it, `RESEARCH_DIR=...`)
 to its `project.conf`. The research container needs an image published after
 this change (`agent-up update <project>` pins it) (an older image ignores the switch and stays on the builder allowlist).
+
+## Paper processor
+
+One shared container, `paper_processor` (`agent-up init --profile processor`), reads papers and writes the paper
+library. It runs `spades-research` behind the builders' allowlist firewall, with no secrets, no project folder and no shared
+memory. The research exchange is mounted read-only; the library (`PAPER_LIBRARY_DIR`, outside the exchange) read-write.
+Set `PAPER_LIBRARY_DIR` in the research container's `project.conf` too, and it sees the library read-only at the same
+path. Setup, moving an existing library, and daily use:
+[docs/runbooks/paper-processor.md](../docs/runbooks/paper-processor.md).
 
 ## Paper fetcher
 
