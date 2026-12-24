@@ -92,6 +92,8 @@ check "agent-init present"             test -x /usr/local/bin/agent-init.sh
 # The pin is ARG T3_VERSION, which only names the install dir; the update agent bumps it, not this file.
 check "t3 matches its pinned install dir" bash -c 'want=$(readlink /usr/local/bin/t3 | sed -nE "s#^/opt/t3/t3-([0-9][0-9.]*)-linux-x64/t3\$#\1#p"); [ -n "$want" ] && t3 --version 2>/dev/null | grep -qE "(^|[^0-9.])${want//./\\.}([^0-9.]|$)"'
 check "T3CODE_TELEMETRY_ENABLED=false set (t3 docs/user/telemetry.md; its PostHog host is not allowlisted either)" test "${T3CODE_TELEMETRY_ENABLED:-}" = false
+check "entrypoint: nothing is looked up through PATH before the firewall (#!/bin/bash, /usr/bin/sudo first)" \
+  bash -c '[ "$(head -n 1 "$1")" = "#!/bin/bash" ] && [ "$(grep -vE "^(#|set |$)" "$1" | head -n 1 | cut -d" " -f1,2)" = "/usr/bin/sudo /usr/local/bin/init-firewall.sh" ] && [ -x /usr/bin/sudo ]' _ /usr/local/bin/agent-entrypoint
 check "entrypoint + agent-t3 present"  test -x /usr/local/bin/agent-entrypoint -a -x /usr/local/bin/agent-t3
 # agent-t3 projects: reads T3's project list (none before T3 first starts) and names the folder that should be one.
 check "agent-t3 projects: no T3 state yet -> the project folder is reported missing" bash -c '

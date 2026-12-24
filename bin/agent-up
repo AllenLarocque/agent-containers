@@ -16,9 +16,10 @@ usage:
   agent-up init <project-dir> [--name NAME] [--image base|gis|bio]   a builder project
   agent-up init --profile research [--image research|base|gis|bio]  the ONE shared research container (default: research)
   agent-up init --profile fetcher        the ONE shared paper fetcher (a sandboxed browser; no agent, no secrets)
+  agent-up init --profile processor      the ONE shared paper processor (reads papers, writes the paper library; no secrets)
   agent-up up <project>                  resolve secrets with `op run`, (re)create the container
                                          (OP_SERVICE_ACCOUNT_TOKEN unset: reads the project's token from the Personal vault)
-                                         (research, fetcher: no secrets, no `op run`)
+                                         (research, processor, fetcher: no secrets, no `op run`)
   agent-up config <project> [ARGS...]    print the rendered compose config (no secrets needed)
   agent-up shell <project>               zsh in the container as `agent`
   agent-up pair <project>                print a one-time T3 Code pairing link (valid 10 min) and the app addresses
@@ -72,7 +73,7 @@ cmd_init(){
       image="${image:-gis}"
       case "$image" in
         base|gis|bio) ;;
-        research) die "--image research is for the research container only (agent-up init --profile research)" ;;
+        research) die "--image research is for the research container and the paper processor only (agent-up init --profile research|processor)" ;;
         fetcher) die "--image fetcher is for the fetcher container only (agent-up init --profile fetcher)" ;;
         *) die "--image must be base, gis or bio (got: $image)" ;;
       esac ;;
@@ -81,7 +82,8 @@ cmd_init(){
       case "$image" in research|base|gis|bio) ;; *) die "--image must be research, base, gis or bio (got: $image)" ;; esac
       init_research "$dir" "$name" "$image"; return ;;
     fetcher) init_fetcher "$dir" "$name" "$image"; return ;;
-    *) die "--profile must be builder, research or fetcher (got: $profile)" ;;
+    processor) init_processor "$dir" "$name" "$image"; return ;;
+    *) die "--profile must be builder, research, processor or fetcher (got: $profile)" ;;
   esac
   [ -n "$dir" ] || usage
   [ -d "$dir" ] || die "project directory not found: $dir"
@@ -90,6 +92,7 @@ cmd_init(){
   [ -n "$name" ] || die "could not derive a project name from '$dir'; pass --name"
   [ "$name" != research ] || die "'research' is reserved for the shared research container; pass --name"
   [ "$name" != fetcher ] || die "'fetcher' is reserved for the shared paper fetcher; pass --name"
+  [ "$name" != "$PROCESSOR" ] || die "'$PROCESSOR' is reserved for the shared paper processor; pass --name"
   local cfg="$CFG_ROOT/$name"
   { [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; } || die "config already exists: $cfg (edit it there; init never overwrites)"
 
@@ -207,6 +210,9 @@ T3_CONNECT=0
 #RESEARCH_CONTACT_EMAIL=
 # Optional CORE API key (higher rate limits for CORE paper search): 16-64 letters and digits. A secret: agent-up never prints it. Unset = CORE search runs without a key.
 #CORE_API_KEY=
+# The paper library (written by paper_processor), mounted READ-ONLY at /research/_general/paper-library: the processor's
+# PAPER_LIBRARY_DIR. Unset = no mount. Copy an existing library there first (docs/runbooks/paper-processor.md).
+#PAPER_LIBRARY_DIR=
 CONFEOF
   chmod 600 "$tmp/compose.yaml" "$tmp/project.conf"
   chmod 700 "$tmp"
@@ -274,6 +280,55 @@ Next (project-template/README.md "Paper fetcher"):
 FINALEOF
 }
 
+init_processor(){ # $1 dir (must be empty), $2 --name (must be empty or paper_processor), $3 --image (must be empty or research)
+  [ -z "$1" ] || die "--profile processor takes no project directory: the paper processor mounts the research exchange and the paper library"
+  [ -z "$2" ] || [ "$(normalise "$2")" = "$PROCESSOR" ] || die "the paper processor is always named '$PROCESSOR'"
+  [ -z "$3" ] || [ "$3" = research ] || die "--image must be research for the paper processor (got: $3)"
+  local name="$PROCESSOR" cfg="$CFG_ROOT/$PROCESSOR" rd="$HOME/agent-research" lib
+  [ ! -f "$CFG_ROOT/research/project.conf" ] || rd="$(research_dir "$CFG_ROOT/research")"   # the research container's root, when it has one
+  lib="$(dirname "$rd")/paper-library"
+  { [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; } || die "config already exists: $cfg (edit it there; init never overwrites)"
+  local old_umask; old_umask=$(umask)
+  umask 077
+  mkdir -p "$CFG_ROOT"; chmod 700 "$CFG_ROOT"
+  local tmp; tmp="$(mktemp -d "$CFG_ROOT/.init.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  cp "$SEEDS/config/compose.processor.yaml" "$tmp/compose.yaml"
+  cp "$SEEDS/config/allowlist" "$tmp/allowlist"
+  cat > "$tmp/project.conf" <<CONFEOF
+# Owner-maintained settings for agent-up; also compose interpolation variables (--env-file).
+# KEY=VALUE, no quotes. The SHARED paper processor: reads papers and writes the paper library. No secrets, no GitHub token;
+# egress = the base allowlist plus this folder's allowlist (docs/runbooks/paper-processor.md).
+PROJECT=$name
+PROFILE=processor
+IMAGE=research
+# The research exchange root on the host (the research container's RESEARCH_DIR): mounted READ-ONLY at /research.
+RESEARCH_DIR=$rd
+# The paper library on the host: mounted read-write at /research/_general/paper-library. Not inside RESEARCH_DIR.
+PAPER_LIBRARY_DIR=$lib
+# Host port for this container's T3 Code server (127.0.0.1 only); unique per project.
+T3_PORT=$(next_t3_port)
+# T3 Connect: 0 = off, 1 = managed tunnel, publish = notifications only (project-template/README.md "T3 Connect (opt-in)").
+T3_CONNECT=0
+CONFEOF
+  chmod 600 "$tmp/compose.yaml" "$tmp/project.conf" "$tmp/allowlist"
+  chmod 700 "$tmp"
+  mv -T "$tmp" "$cfg"
+  umask "$old_umask"
+  trap - EXIT
+  if [ ! -d "$lib" ]; then
+    mkdir -p "$lib" && echo "agent-up: created the paper library folder $lib"
+  fi
+  cat <<FINALEOF
+agent-up: created $cfg (the shared paper processor: no secrets, no 1Password vault)
+Next (docs/runbooks/paper-processor.md):
+  1. pin the image: agent-up update $name
+  2. an existing paper library: stop the research container and move it as the runbook says (steps 3 to 7)
+  3. no existing library: agent-up up $name; then log in once: agent-up shell $name -> claude, codex login --device-auth
+  4. agent-up pair $name
+FINALEOF
+}
+
 cfg_dir(){ # $1 project -> its config dir (must exist)
   local p; p="$(normalise "$1")"
   [ -n "$p" ] || die "empty project name"
@@ -287,6 +342,7 @@ cfg_dir(){ # $1 project -> its config dir (must exist)
   printf '%s' "$CFG_ROOT/$p"
 }
 profile(){ conf_get "$1/project.conf" PROFILE; }   # $1 config dir
+needs_op(){ case "$(profile "$1" 2>/dev/null)" in research|fetcher|processor) return 1 ;; esac; }   # $1 config dir: only builders have secrets (1Password)
 check_files(){
   local f cfgname proj prof img files=(compose.yaml project.env allowlist project.conf)
   [ -f "$1/project.conf" ] || die "missing $1/project.conf (re-create it from agent-containers/project-template/config)"
@@ -294,7 +350,8 @@ check_files(){
   case "$prof" in
     builder) ;;
     research|fetcher) files=(compose.yaml project.conf) ;;   # no secrets, no allowlist: nothing else is used (fetcher-seccomp.json: check_fetcher)
-    *) die "PROFILE=$prof in $1/project.conf: must be builder, research or fetcher" ;;
+    processor) files=(compose.yaml allowlist project.conf) ;;   # no secrets
+    *) die "PROFILE=$prof in $1/project.conf: must be builder, research, processor or fetcher" ;;
   esac
   for f in "${files[@]}"; do
     [ -f "$1/$f" ] || die "missing $1/$f (re-create it from agent-containers/project-template/config)"
@@ -315,16 +372,24 @@ check_files(){
   if [ "$prof" != fetcher ] && [ "$proj" = fetcher ]; then
     die "the project name 'fetcher' is reserved for the shared paper fetcher"
   fi
+  if [ "$prof" = processor ] && [ "$proj" != "$PROCESSOR" ]; then
+    die "PROFILE=processor in $1/project.conf: only the shared paper processor (agent-up init --profile processor) uses it"
+  fi
+  if [ "$prof" != processor ] && [ "$proj" = "$PROCESSOR" ]; then
+    die "the project name '$PROCESSOR' is reserved for the shared paper processor"
+  fi
   img="$(conf_get "$1/project.conf" IMAGE)"
   if [ "$prof" = fetcher ]; then
     [ "$img" = fetcher ] || die "IMAGE=$img in $1/project.conf: must be fetcher"
+  elif [ "$prof" = processor ]; then
+    [ "$img" = research ] || die "IMAGE=$img in $1/project.conf: must be research"
   elif [ "$prof" = research ]; then
     case "$img" in research|base|gis|bio) ;; *) die "IMAGE=$img in $1/project.conf: must be research, base, gis or bio" ;; esac
   else
     case "$img" in base|gis|bio) ;; *) die "IMAGE=$img in $1/project.conf: must be base, gis or bio" ;; esac
   fi
 }
-check_image_profile(){ # $1 config dir: spades-research belongs to the research profile only; spades-fetcher to the
+check_image_profile(){ # $1 config dir: spades-research belongs to the research and processor profiles only; spades-fetcher to the
   # fetcher only, and the fetcher runs nothing else (every other image starts an agent)
   local re='^[[:space:]]*image:[[:space:]]*[^[:space:]]*/spades-'
   if [ "$(profile "$1")" = fetcher ]; then
@@ -334,9 +399,9 @@ check_image_profile(){ # $1 config dir: spades-research belongs to the research 
   if grep -Eq "${re}fetcher(@|:|[[:space:]]|\$)" "$1/compose.yaml"; then
     die "spades-fetcher is for the fetcher container only"
   fi
-  [ "$(profile "$1")" = research ] && return 0
+  case "$(profile "$1")" in research|processor) return 0 ;; esac
   if grep -Eq "${re}research(@|:|[[:space:]]|\$)" "$1/compose.yaml"; then
-    die "spades-research is for the research container only"
+    die "spades-research is for the research container and the paper processor only"
   fi
 }
 contact_email(){ conf_get "$1/project.conf" RESEARCH_CONTACT_EMAIL; }   # $1 config dir: the value as written (empty = unset)
@@ -405,9 +470,50 @@ check_research(){ # only up and config: stop/down/status must work whatever the 
       *) die "RESEARCH='$v' in $1/project.conf: must be 0 (off) or 1 (on)" ;;
     esac
   fi
-  if [ "$(profile "$1")" = research ] || research_on "$1"; then
+  if [ "$(profile "$1")" = research ] || [ "$(profile "$1")" = processor ] || research_on "$1"; then
     [[ $(research_dir "$1") == /* ]] || die "RESEARCH_DIR='$(research_dir "$1")' in $1/project.conf: must be an absolute path"
   fi
+}
+# ---- the paper library: one host folder outside the exchange, at the same container path everywhere. The processor writes it;
+# the research container reads it (PAPER_LIBRARY_DIR set in its project.conf).
+PROCESSOR=paper_processor
+LIBRARY_TARGET=/research/_general/paper-library
+library_dir(){ # $1 config dir -> PAPER_LIBRARY_DIR as written; nothing when unset or not the processor or the research container
+  case "$(profile "$1")" in processor|research) conf_get "$1/project.conf" PAPER_LIBRARY_DIR ;; esac
+}
+check_processor(){ # only up and config: settings the processor does not have
+  local k v
+  [ "$(profile "$1")" = processor ] || return 0
+  for k in RESEARCH RSTUDIO SHARED_INPUTS FTP_HOSTS GOOGLE_DRIVE; do
+    v="$(conf_get "$1/project.conf" "$k")"
+    [ -z "$v" ] || [ "$v" = 0 ] || die "$k in $1/project.conf: not used by the paper processor; remove it"
+  done
+  check_research_env "$1" "the paper processor"
+}
+check_library(){ # only up and config: an existing folder apart from the exchange (the research container writes there) and everything protected
+  local lib real rd what path other; lib="$(library_dir "$1")"
+  if [ -z "$lib" ]; then
+    [ "$(profile "$1")" != processor ] || die "PAPER_LIBRARY_DIR is not set in $1/project.conf"
+    return 0
+  fi
+  [[ $lib == /* ]] || die "PAPER_LIBRARY_DIR='$lib' in $1/project.conf: must be an absolute path"
+  [ -d "$lib" ] || die "PAPER_LIBRARY_DIR not found: $lib (create it, or fix it in $1/project.conf)"
+  real="$(cd "$lib" && pwd -P)"
+  rd="$(research_dir "$1")"
+  while IFS= read -r what; do
+    path="${what#*|}"; what="${what%%|*}"
+    ! overlaps "$real" "$path" || die "PAPER_LIBRARY_DIR ($real) overlaps $what ($path): use a separate folder"
+  done < <(protected_paths; printf 'RESEARCH_DIR|%s\n' "$(canon_path "$rd")")   # it may not exist yet: up creates it
+  for other in "$CFG_ROOT/research" "$CFG_ROOT/$PROCESSOR"; do   # the two containers must see the same library
+    [ "$other" != "$1" ] && [ -f "$other/project.conf" ] || continue
+    path="$(library_dir "$other")"
+    [ -z "$path" ] || [ "$(canon_path "$path")" = "$(canon_path "$lib")" ] || warn "PAPER_LIBRARY_DIR differs: $lib in $1/project.conf, $path in $other/project.conf"
+  done
+}
+library_mountpoint(){ # $1 research root (its _general exists): the folder the library is mounted over must exist in the exchange (it is read-only in the processor)
+  local d="$1/_general/paper-library"
+  [ ! -L "$d" ] || die "$d is a symlink: it must be a real folder (the paper library is mounted over it)"
+  [ -d "$d" ] || mkdir "$d" || die "could not create $d"
 }
 check_research_env(){ # $1 config dir, $2 who (default: the research container): it holds NO secrets, so a project.env, if present, defines nothing
   local f="$1/project.env" bad
@@ -457,23 +563,20 @@ make_exchange(){ # up only: the research root and this config's project subfolde
       [ "$(research_dir "$(dirname "$other")")" = "$rd" ] || continue
       exchange_dirs "$rd" "$(basename "$(dirname "$other")")"
     done
+    [ -z "$(library_dir "$1")" ] || library_mountpoint "$rd"
     papers_make "$rd" research   # each papers folder becomes its own mount in the research container (write_research)
+  elif [ "$(profile "$1")" = processor ]; then
+    rd="$(research_dir "$1")"; mkdir -p "$rd"
+    general_dir "$rd"; library_mountpoint "$rd"
   elif research_on "$1"; then
     rd="$(research_dir "$1")"; mkdir -p "$rd"
     exchange_dirs "$rd" "$(basename "$1")"
   fi
 }
-check_research_overlaps(){ # every research root (writable by the research container) vs everything an agent must not reach
-  local rds=() prot=() other od k src rd what path clone rootreal
-  clone="$(cd "$HERE/.." && pwd -P)"; rootreal="$(cd "$CFG_ROOT" && pwd -P)"
-  if [ "$(profile "$1")" = research ] || [ "$(profile "$1")" = fetcher ] || research_on "$1"; then rds+=("$(research_dir "$1")"); fi
-  for other in "$CFG_ROOT"/*/project.conf; do
-    [ -f "$other" ] || continue
-    od="$(dirname "$other")"
-    case "$(profile "$od")" in research|fetcher) rds+=("$(research_dir "$od")") ;; esac   # both write into it
-  done
-  [ "${#rds[@]}" -gt 0 ] || return 0
-  prot=("the config root|$rootreal" "the agent-containers clone|$clone")
+protected_paths(){ # "<what>|<resolved path>" per folder no shared folder may overlap: the config root, this clone, every builder's own folders
+  local other od k src
+  printf 'the config root|%s\n' "$(cd "$CFG_ROOT" && pwd -P)"
+  printf 'the agent-containers clone|%s\n' "$(cd "$HERE/.." && pwd -P)"
   for other in "$CFG_ROOT"/*/project.conf; do
     [ -f "$other" ] || continue
     od="$(dirname "$other")"
@@ -481,9 +584,20 @@ check_research_overlaps(){ # every research root (writable by the research conta
     for k in PROJECT_DIR SPADES_AI_DIR AGENT_MEMORY_DIR; do
       src="$(conf_get "$other" "$k")"
       [ -n "$src" ] && [ -d "$src" ] || continue
-      prot+=("$k of project $(basename "$od")|$(cd "$src" && pwd -P)")
+      printf '%s of project %s|%s\n' "$k" "$(basename "$od")" "$(cd "$src" && pwd -P)"
     done
   done
+}
+check_research_overlaps(){ # every research root (writable by the research container) vs everything an agent must not reach
+  local rds=() prot=() other od rd what path
+  if [ "$(profile "$1")" = research ] || [ "$(profile "$1")" = processor ] || [ "$(profile "$1")" = fetcher ] || research_on "$1"; then rds+=("$(research_dir "$1")"); fi
+  for other in "$CFG_ROOT"/*/project.conf; do
+    [ -f "$other" ] || continue
+    od="$(dirname "$other")"
+    case "$(profile "$od")" in research|fetcher) rds+=("$(research_dir "$od")") ;; esac   # both write into it
+  done
+  [ "${#rds[@]}" -gt 0 ] || return 0
+  mapfile -t prot < <(protected_paths)
   for rd in "${rds[@]}"; do
     [ -d "$rd" ] || continue
     rd="$(cd "$rd" && pwd -P)"
@@ -1033,8 +1147,8 @@ check_mounts(){ # every rw bind source exists and neither contains, equals nor s
 }
 write_passthrough(){ # container env NAMES from project.env; values never touch disk
   local keys k out="$1/.generated/env-passthrough.yaml"
-  keys=""   # research: never any (check_research_env refuses a non-empty project.env too)
-  [ "$(profile "$1")" = research ] || keys="$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$1/project.env" | sort -u)"
+  keys=""   # research, processor: never any (check_research_env refuses a non-empty project.env too)
+  ! needs_op "$1" || keys="$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$1/project.env" | sort -u)"
   mkdir -p "$1/.generated"; chmod 700 "$1/.generated"
   {
     echo "# GENERATED by agent-up from the key NAMES in project.env. Values are never written. Do not edit."
@@ -1083,8 +1197,9 @@ bind_yaml(){ # $1 source, $2 target, $3 ro|rw
   echo "        bind: {create_host_path: false}"
 }
 write_research(){ # the research profile's switch + instructions + exchange; a builder's instructions, plus its RESEARCH=1 mounts
-  local g="$1/.generated" rd p name; name="$(basename "$1")"
+  local g="$1/.generated" rd p name lib; name="$(basename "$1")"
   mkdir -p "$g"; chmod 700 "$g"
+  lib="$(library_dir "$1")"; if [ -n "$lib" ] && [ -d "$lib" ]; then lib="$(cd "$lib" && pwd -P)"; fi
   rd="$(research_dir "$1")"; if [ -d "$rd" ]; then rd="$(cd "$rd" && pwd -P)"; fi
   {
     echo "# GENERATED by agent-up from PROFILE, RESEARCH and RESEARCH_DIR in project.conf. Do not edit."
@@ -1113,6 +1228,7 @@ write_research(){ # the research profile's switch + instructions + exchange; a b
           # its papers folder as its OWN mount (after the parent): it cannot be renamed or replaced from inside, so the
           # research container can never re-point what the fetcher mounts (agent-up up fetcher checks this is in force)
           if real_dir "$rd/_general/papers"; then bind_yaml "$rd/_general/papers" /research/_general/papers rw; fi
+          if [ -n "$lib" ]; then echo "      # the paper library: paper_processor writes it"; bind_yaml "$lib" "$LIBRARY_TARGET" ro; fi
         fi
         while IFS= read -r p; do
           [ -n "$p" ] || continue
@@ -1122,6 +1238,18 @@ write_research(){ # the research profile's switch + instructions + exchange; a b
           if real_dir "$rd/$p/downloads/papers"; then bind_yaml "$rd/$p/downloads/papers" "/research/$p/downloads/papers" rw; fi   # its own mount (see _general)
         done < <(exchange_projects "$rd")
       fi
+    elif [ "$(profile "$1")" = processor ]; then   # no firewall switch: the builder allowlist mode
+      echo "  agent:"
+      echo "    working_dir: $LIBRARY_TARGET"
+      echo "    environment:"
+      echo "      T3_PROJECT_DIR: $LIBRARY_TARGET   # T3 Code's project, and where agent-job keeps its records"
+      echo "    volumes:"
+      echo "      # the owner's instructions, read-only"
+      bind_yaml ./.generated/agent-instructions.md /etc/claude-code/CLAUDE.md ro
+      bind_yaml ./.generated/agent-instructions.md /home/agent/.codex/AGENTS.md ro
+      echo "      # the whole research exchange, READ-ONLY (the papers), and the paper library over it, read-write"
+      bind_yaml "$rd" /research ro
+      if [ -n "$lib" ]; then bind_yaml "$lib" "$LIBRARY_TARGET" rw; fi   # unset: up and config refuse it (check_library); stop and down still work
     elif research_on "$1"; then
       echo "  agent:"
       echo "    volumes:"
@@ -1142,7 +1270,11 @@ write_research(){ # the research profile's switch + instructions + exchange; a b
   } > "$g/research.yaml"
   if [ "$(profile "$1")" = research ]; then echo "PROFILE=research" > "$g/profile"; else rm -f "$g/profile"; fi
   if [ "$(profile "$1")" = research ]; then
-    cp "$SEEDS/instructions/research.md" "$g/agent-instructions.md"; chmod 644 "$g/agent-instructions.md"
+    { cat "$SEEDS/instructions/research.md"
+      if [ -n "$lib" ]; then echo; cat "$SEEDS/instructions/research-library.md"; fi
+    } > "$g/agent-instructions.md"; chmod 644 "$g/agent-instructions.md"
+  elif [ "$(profile "$1")" = processor ]; then
+    cp "$SEEDS/instructions/processor.md" "$g/agent-instructions.md"; chmod 644 "$g/agent-instructions.md"
   else   # a builder: the branch workflow, then the shared-inputs rules and the research rules when on
     { cat "$SEEDS/instructions/builder.md"
       if shared_inputs_on "$1"; then echo; cat "$SEEDS/instructions/builder-shared-inputs.md"; fi
@@ -1350,15 +1482,17 @@ cmd_up(){
   check_t3_connect "$cfg"
   check_ts_port "$cfg"
   check_research "$cfg"
+  check_processor "$cfg"
+  check_library "$cfg"
   check_rstudio "$cfg"
   check_shared_inputs "$cfg"
   check_ftp "$cfg"
   check_google_drive "$cfg"
   check_claude_docs "$cfg"
   check_digest "$cfg/compose.yaml" "$name"
-  if [ "$(profile "$cfg")" = research ]; then check_research_env "$cfg"; else check_project_env "$cfg/project.env"; fi
+  if [ "$(profile "$cfg")" = research ]; then check_research_env "$cfg"; elif needs_op "$cfg"; then check_project_env "$cfg/project.env"; fi   # processor: check_processor
   check_mounts "$cfg"
-  if [ "$(profile "$cfg")" = research ] || research_on "$cfg"; then mkdir -p "$(research_dir "$cfg")"; fi
+  if [ "$(profile "$cfg")" = research ] || [ "$(profile "$cfg")" = processor ] || research_on "$cfg"; then mkdir -p "$(research_dir "$cfg")"; fi
   check_research_overlaps "$cfg"   # BEFORE any project subfolder is created
   if shared_inputs_on "$cfg"; then shared_inputs_dirs "$cfg"; fi
   if [ "$(profile "$cfg")" = research ]; then
@@ -1373,6 +1507,14 @@ cmd_up(){
     verify_papers_mounted "$name-agent-1" "$name" < <(research_papers_pairs "$cfg")
     echo "agent-up: '$name' running (research: open public egress, no secrets). Shell: agent-up shell $name"
     echo "agent-up: research projects: $(exchange_projects "$(research_dir "$cfg")" 2>/dev/null | paste -sd' ' - || true)"
+    [ -z "$(library_dir "$cfg")" ] || echo "agent-up: paper library: $(library_dir "$cfg") (read-only)"
+  elif [ "$(profile "$cfg")" = processor ]; then
+    make_exchange "$cfg"
+    prepare "$cfg"
+    check_rendered "$cfg"
+    env -u OP_SERVICE_ACCOUNT_TOKEN "${COMPOSE[@]}" up -d --force-recreate
+    echo "agent-up: '$name' running (paper processor: allowlisted egress, no secrets). Shell: agent-up shell $name"
+    echo "agent-up: paper library: $(library_dir "$cfg") (read-write); papers: $(research_dir "$cfg") (read-only)"
   else
     local tok=""   # the project's own token: command-scoped to the one `op run` below, never exported
     if [ -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
@@ -1435,9 +1577,11 @@ cmd_config(){
     check_fetcher "$cfg"; prepare "$cfg"; "${COMPOSE[@]}" config "$@"; return 0
   fi
   check_fetcher_private "$cfg"
-  if [ "$(profile "$cfg")" = research ]; then check_research_env "$cfg"; else check_project_env "$cfg/project.env"; fi
+  if [ "$(profile "$cfg")" = research ]; then check_research_env "$cfg"; elif needs_op "$cfg"; then check_project_env "$cfg/project.env"; fi   # processor: check_processor
   check_t3_connect "$cfg"
   check_research "$cfg"
+  check_processor "$cfg"
+  check_library "$cfg"
   check_rstudio "$cfg"
   check_shared_inputs "$cfg"
   check_ftp "$cfg"
@@ -1455,7 +1599,7 @@ cmd_config(){
 cmd_shell(){
   [ $# -eq 1 ] || usage
   local cfg wd=/workspace; cfg="$(cfg_dir "$1")"
-  case "$(profile "$cfg" 2>/dev/null || true)" in research) wd=/research/_general ;; fetcher) wd=/papers ;; esac
+  case "$(profile "$cfg" 2>/dev/null || true)" in research) wd=/research/_general ;; processor) wd="$LIBRARY_TARGET" ;; fetcher) wd=/papers ;; esac
   docker exec -it -u agent -w "$wd" "$(basename "$cfg")-agent-1" zsh
 }
 cmd_pair(){
@@ -1666,7 +1810,7 @@ cmd_update(){
     for n in "$@"; do cfg="$(cfg_dir "$n")"; wanted="$wanted$(basename "$cfg") "; done
     for n in "${all[@]}"; do [[ $wanted == *" $n "* ]] && names+=("$n"); done   # project_names order: the clone's own project last
   fi
-  for n in "${names[@]}"; do case "$(profile "$CFG_ROOT/$n" 2>/dev/null)" in research|fetcher) ;; *) op_ready; break ;; esac; done   # research and the fetcher need no 1Password session
+  for n in "${names[@]}"; do if needs_op "$CFG_ROOT/$n"; then op_ready; break; fi; done   # research, the processor and the fetcher need no 1Password session
   update_guard "$@"
   unset OP_SERVICE_ACCOUNT_TOKEN   # `op read` uses the owner's own session, never a project's token
   local rc=0 res ver rep quit=0 cdig c img name_img old new tok oldp newp ans bs cur pairs=() unknowns=()
@@ -1710,14 +1854,14 @@ cmd_update(){
       fi
       if [ -z "$res" ]; then
         tok=""
-        if [ "$(profile "$cfg")" != research ] && [ "$(profile "$cfg")" != fetcher ]; then
+        if needs_op "$cfg"; then
           tok="$(op read "op://Personal/agent-$n service account/credential" </dev/null 2>/dev/null)" || tok=""
           [ -n "$tok" ] || { res="NOT UPDATED (could not read op://Personal/agent-$n service account/credential; run: agent-up up $n)"; rc=1; }
         fi
         if [ -z "$res" ]; then
           oldp="$(t3_protocol_of "$c")"
           if ! rewrite_digest "$cfg/compose.yaml" "$new"; then res="NOT UPDATED (could not write the digest into $cfg/compose.yaml)"; rc=1   # no up
-          elif [ "$(profile "$cfg")" = research ] || [ "$(profile "$cfg")" = fetcher ]; then
+          elif ! needs_op "$cfg"; then
             env -u OP_SERVICE_ACCOUNT_TOKEN "$0" up "$n" </dev/null || res="FAILED"
           else
             OP_SERVICE_ACCOUNT_TOKEN="$tok" "$0" up "$n" </dev/null || res="FAILED"
@@ -1880,7 +2024,7 @@ cmd_status(){
 # Only the owner's config defines the sandbox: ambient compose settings and interpolation variables
 # must not override it (a shell variable beats --env-file in compose).
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PATH_SEPARATOR COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES \
-      PROJECT PROJECT_DIR PROFILE IMAGE SPADES_AI_DIR AGENT_MEMORY_DIR T3_PORT T3_CONNECT RESEARCH RESEARCH_DIR \
+      PROJECT PROJECT_DIR PROFILE IMAGE SPADES_AI_DIR AGENT_MEMORY_DIR T3_PORT T3_CONNECT RESEARCH RESEARCH_DIR PAPER_LIBRARY_DIR \
       RSTUDIO RSTUDIO_PORT SHARED_INPUTS TAILSCALE_HTTPS_PORT TAILSCALE_HOST FTP_HOSTS GOOGLE_DRIVE RESEARCH_CONTACT_EMAIL CORE_API_KEY \
       FETCH_VIEW_PORT LIBRARY_LINK_PREFIX FETCH_PER_HOST FETCH_PER_DAY FETCH_LIBRARY_PER_DAY
 

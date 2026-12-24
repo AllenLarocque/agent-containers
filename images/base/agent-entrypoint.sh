@@ -1,8 +1,10 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # The container's main process (compose `command`). Order matters: NOTHING that talks to the network
 # starts before the firewall is up. If the firewall fails, the container exits (it stays closed).
+# Until the firewall is up, every program is named by its full path (the first line too, so no `env bash`): PATH
+# starts with an npm folder the agent can write to, and what it leaves there survives a container restart.
 set -uo pipefail
-sudo /usr/local/bin/init-firewall.sh || { echo "[agent-entrypoint] firewall setup FAILED: exiting, nothing started"; exit 1; }
+/usr/bin/sudo /usr/local/bin/init-firewall.sh || { echo "[agent-entrypoint] firewall setup FAILED: exiting, nothing started"; exit 1; }
 /usr/local/bin/agent-init.sh
 # The job server starts BEFORE T3: T3 records every descendant of a Claude/Codex CLI and kills them when a
 # session idles (t3code#51474). Jobs are windows of this server, so T3 never sees them. See agent-job.
