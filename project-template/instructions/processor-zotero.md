@@ -13,3 +13,20 @@ Another container, `zotero_connector`, hands you papers from the owner's Zotero 
   a tab, the record's folder. The connector then removes the PDF from `/zotero/files/`. Do the same for a paper you cannot read, with the
   reason in place of the folder, and list it at the end of the run.
 - Never copy these PDFs into the library: Zotero is their home.
+
+### A paper with more than one PDF
+
+Many papers have supplementary material, or a second copy left from merged duplicates. Before you read in full, look at the first page or two of
+each PDF (`original_name` in `metadata.json` is only a hint) and decide what it is:
+
+- **main**: the paper itself. **copy**: the same paper again, for example a preprint, an accepted manuscript or another download. Read only one: the
+  published version if it is there, else the cleanest text. Do not read or review the others.
+- **supplement**: supplementary material, an appendix or a correction. It is part of the paper's record, never a paper of its own. Read what the
+  paper relies on for its methods, parameters or main numbers, and cite its pages as the supplement's. For the rest, note what it holds.
+- **other**: a different paper, or something else. Do not read it. Tell the owner at the end of the run: it is probably filed in the wrong place.
+
+If there is no main PDF, only a supplement, do not write a record from it. Count it as a paper you cannot read, with the reason `only a supplement`.
+
+For each PDF of such a paper, and for a single PDF that is not the main paper, add a line to `zotero-files.tsv` in the paper library: the item key,
+the PDF's key, `main`, `copy`, `supplement` or `other`, and a clear file name (`Author_Year_Short title.pdf`, with `_S1`, `_S2` and so on before `.pdf`
+for supplements), separated by tabs. The connector uses it to propose a tidy-up. Never rename anything yourself.
