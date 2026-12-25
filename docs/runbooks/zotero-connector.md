@@ -4,7 +4,7 @@
 [zotero-and-paper-processor-design](../specs/2026-12-23-zotero-and-paper-processor-design.md).
 
 `zotero_connector` is one shared container. Its agent looks after your Zotero library with
-[zotero-mcp](https://github.com/54yyyu/zotero-mcp), and hands PDFs to `paper_processor`. In stage 1 its Zotero key can only read.
+[zotero-mcp](https://github.com/54yyyu/zotero-mcp), and hands PDFs to `paper_processor`. Its Zotero key can only read until you follow "Write access".
 
 | On the host | In `zotero_connector` | In `paper_processor` | In `research` |
 |---|---|---|---|
@@ -82,6 +82,31 @@
 
    If `PAPER_LIBRARY_DIR` is empty in the connector's `project.conf` (it was made before the processor), copy it from the processor's and run
    `agent-up up zotero_connector`. Without it, processed papers are never removed from `files/`.
+
+## Write access
+
+With it, the connector can add the papers in the research folders to Zotero with their PDFs, and correct titles, authors and other details.
+
+1. **Make a fresh backup**: the Zotero data folder (close Zotero first) and the `zotero` folder in your WebDAV storage. The connector cannot undo everything.
+2. **Let it read the research folders and look up DOIs.** It prints the two lines it added. If it prints `STOP`, do not go on:
+
+   ```bash
+   C=~/.config/agent-containers; Z=$C/zotero_connector
+   R="$(sed -n 's/^RESEARCH_DIR=//p' $C/research/project.conf)"; R="${R:-$HOME/agent-research}"
+   if [ -d "$R/_general" ] && [ ! -L "$R/_general" ]; then
+     sed -i '/^RESEARCH_DIR=/d' $Z/project.conf; printf '\nRESEARCH_DIR=%s\n' "$R" >> $Z/project.conf
+     grep -qx api.crossref.org $Z/allowlist || printf '\napi.crossref.org\n' >> $Z/allowlist
+     grep '^RESEARCH_DIR=' $Z/project.conf; grep -x api.crossref.org $Z/allowlist
+   else echo "STOP: no research folders in $R"; fi
+   ```
+
+3. **Let the key write.** On <https://www.zotero.org/settings/security#applications>, edit the connector's key and tick **Allow write access** for the
+   personal library. The key itself stays the same. If you make a new key instead, put it in 1Password (`zotero`, `api-key`). The check in "Set up", step 1, now
+   shows `"write": true`.
+4. **Start it:** `agent-up update zotero_connector`, then `agent-up up zotero_connector`.
+5. **Ask for five papers first**, look at them in Zotero after a sync, then 50, then the rest.
+
+To stop it writing, untick **Allow write access** on the same page.
 
 ## Day to day
 

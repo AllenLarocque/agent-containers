@@ -15,6 +15,19 @@ Another container, `zotero_connector`, hands you papers from the owner's Zotero 
   reason in place of the folder, and list it at the end of the run.
 - Never copy these PDFs into the library: Zotero is their home.
 
+### Papers that are not in Zotero yet
+
+When the owner asks for it, list the papers and documents we hold as a PDF that Zotero does not have, for the connector to add. Write
+`zotero-add.tsv` in the paper library, with tabs and a header: `file` (full path), `kind` (`main` or `supplement`), `doi`, `title`, `authors`
+(`Last, First; Last, First`; an organisation in braces: `{Ministry of Forests}`), `year`, `type` (`journalArticle`, `report`, `book`, `bookSection`,
+`thesis`, `conferencePaper` or `preprint`), `journal`, `publisher`, `project`.
+
+- One row per PDF, and each paper once: the published version, else the best copy. Put a supplement after its paper, with the same DOI and title.
+- Take the details from the paper itself or its record. Leave a cell empty when you do not know: never guess a DOI.
+- Leave out price tables, data files, web pages and wrong files.
+- After the connector has added them, the index has their keys. Add the key to each record, matched by DOI, then by the PDF's checksum (`md5` in
+  `/zotero/index/attachments.tsv`), and put each finished paper in `zotero-done.tsv`, so that it is not read again.
+
 ### A paper with more than one PDF
 
 Many papers have supplementary material, or a second copy left from merged duplicates. Before you read in full, look at the first page or two of
