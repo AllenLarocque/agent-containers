@@ -9,8 +9,8 @@
        [--retry]               try the papers in files/failed.tsv again now
   zotero-papers status       how many papers are waiting, done, failed and left, and how the last run ended
 
-A paper whose file is missing or broken is listed in files/failed.tsv, skipped, and tried again after a week, or as soon as its files
-change in Zotero. A refused login stops the run at once, and so do three server or network errors in a row.
+A paper with several PDFs is handed over when at least one is good; metadata.json lists the others under not_saved. A paper with none is
+listed in files/failed.tsv, skipped, and tried again after a week, or as soon as its files change in Zotero. A refused login stops the run at once, and so do three server or network errors in a row.
 
 It only reads Zotero and the WebDAV storage: zotero-mcp does the talking, with the logins in the environment.
 ZOTERO_SHARE (default /workspace) holds index/ and files/. ZOTERO_DONE (default the paper library's zotero-done.tsv)
@@ -152,27 +152,35 @@ def waiting():
 
 
 def fetch(row, attachments):
-    """Save one paper's PDFs as files/<item key>/, all or nothing. Returns None, or why it failed."""
+    """Save one paper's good PDFs as files/<item key>/, all at once. Returns None, or why it failed: no good PDF, or a server or login error."""
     from zotero_mcp.client import download_attachment_file
 
     with tempfile.TemporaryDirectory(dir=FILES, prefix=".tmp-") as tmp:
         ready = Path(tmp) / "ready"
         ready.mkdir()
-        saved = []
+        saved, bad = [], []
         for key in row["pdfs"].split():
             att = attachments.get(key, {})
             got = download_attachment_file(key, Path(tmp) / key, att.get("filename") or f"{key}.pdf")
+            data = Path(got.path).read_bytes() if got.path is not None else b""
+            why = None
             if got.path is None:
-                return f"{key}: {'; '.join(got.errors) or 'Missing ZOTERO_WEBDAV_ logins'}"
-            data = Path(got.path).read_bytes()
-            if b"%PDF" not in data[:1024]:
-                return f"{key}: not a PDF"
-            if att.get("md5") and hashlib.md5(data).hexdigest() != att["md5"]:
-                return f"{key}: the file does not match its checksum in Zotero"
+                why = f"{key}: {'; '.join(got.errors) or 'Missing ZOTERO_WEBDAV_ logins'}"
+            elif b"%PDF" not in data[:1024]:
+                why = f"{key}: not a PDF"
+            elif att.get("md5") and hashlib.md5(data).hexdigest() != att["md5"]:
+                why = f"{key}: the file does not match its checksum in Zotero"
+            if why and not PAPER_FAULT.search(why):   # the server or the login: the others may fail the same way, so save none now
+                return why
+            if why:
+                bad.append({"key": key, "original_name": att.get("filename"), "why": why})
+                continue
             (ready / f"{key}.pdf").write_bytes(data)
             saved.append({"key": key, "file": f"{key}.pdf", "original_name": att.get("filename"), "sha256": hashlib.sha256(data).hexdigest()})
+        if not saved:
+            return "; ".join(b["why"] for b in bad)
         write_text(ready / "metadata.json", json.dumps({"zotero_key": row["key"], **{c: row[c] for c in ITEM_COLS[1:]},
-                                                        "files": saved, "saved": now()}, indent=2, ensure_ascii=False) + "\n")
+                                                        "files": saved, "not_saved": bad, "saved": now()}, indent=2, ensure_ascii=False) + "\n")
         ready.rename(FILES / row["key"])
     return None
 

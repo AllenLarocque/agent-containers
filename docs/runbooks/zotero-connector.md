@@ -88,6 +88,9 @@
 In its T3, for example: "Count the duplicates." or "Hand over everything in the Fire collection first, then the rest, newest first, and keep
 200 waiting." It then keeps the folder filled by itself. After a restart of the container, tell it to carry on.
 
+Supplements and second copies: `paper_processor` notes what each PDF is as it reads. After a few hundred papers, ask the connector: "Propose a tidy-up
+of supplements and unclear file names." It only proposes.
+
 ## To switch it off
 
 `agent-up stop zotero_connector`, delete the key on zotero.org and the app password in Koofr. Zotero on your computer is not affected.
