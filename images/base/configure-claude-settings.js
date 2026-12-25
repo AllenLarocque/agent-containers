@@ -65,13 +65,16 @@ json.permissions = Object.assign({}, json.permissions, { defaultMode: 'bypassPer
 // version bump that adds or renames one cannot slip through.
 const PAPER_SEARCH = '/opt/paper-tools/venv/bin/paper-search-mcp';
 const PAPER_SEARCH_DENY = ['download_scihub', 'download_with_fallback'].map((t) => `mcp__paper-search__${t}`);
+// zotero-mcp tools that lose something for good: a merge that does not record the old item's key (citations in Word documents
+// lose the paper), and deletions that do not go to Zotero's trash. Merging is done in Zotero itself.
+const ZOTERO_DENY = ['merge_duplicates', 'delete_collection', 'delete_annotation'].map((t) => `mcp__zotero__zotero_${t}`);
 const profileFile = process.env.AGENT_PROFILE_FILE || '/etc/firewall/profile';  // override: smoke tests only
 let research = false;
 try {
   research = fs.readFileSync(profileFile, 'utf8').trim() === 'PROFILE=research';
 } catch (e) { /* absent = builder */ }
 const deny = Array.isArray(json.permissions.deny) ? json.permissions.deny : [];
-json.permissions.deny = deny.concat(PAPER_SEARCH_DENY.filter((r) => !deny.includes(r)));
+json.permissions.deny = deny.concat([...PAPER_SEARCH_DENY, ...ZOTERO_DENY].filter((r) => !deny.includes(r)));
 
 // Hooks ship DISABLED until the user's hooks review (spec §8). Fail loudly if anything set them.
 if (Object.prototype.hasOwnProperty.call(json, 'hooks')) {
@@ -80,7 +83,7 @@ if (Object.prototype.hasOwnProperty.call(json, 'hooks')) {
 }
 
 fs.writeFileSync(settingsPath, JSON.stringify(json, null, 2) + '\n');
-console.log(`Wrote statusLine + skipDangerousModePermissionPrompt + defaultMode=bypassPermissions + the paper-search Sci-Hub deny rules to ${settingsPath}`);
+console.log(`Wrote statusLine + skipDangerousModePermissionPrompt + defaultMode=bypassPermissions + the paper-search Sci-Hub and Zotero deny rules to ${settingsPath}`);
 
 // The server is a user-scope MCP server in $CLAUDE_CONFIG_DIR/.claude.json (where `claude mcp add
 // --scope user` writes; written here because agent-init may run before claude is installed). Its start

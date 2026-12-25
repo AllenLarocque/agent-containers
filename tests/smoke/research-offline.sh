@@ -272,8 +272,10 @@ broken_claude_json_kept() {  # a registration failure warns, keeps the file, and
 
 # --- zotero-mcp and zotero-papers, against a fake Zotero + WebDAV server on 127.0.0.1 (tests/fixtures/zotero/fake_zotero.py) ---
 zp=$(mktemp -d); python3 /tests/fixtures/zotero/fake_zotero.py --log "$zp/log" > "$zp/port" & zpid=$!
-trap 'kill "$zpid" 2>/dev/null || true' EXIT
-for _ in $(seq 50); do [ ! -s "$zp/port" ] || break; sleep 0.1; done
+mkdir -p "$zp/w/research"; python3 /tests/fixtures/zotero/fake_zotero.py --writable --log "$zp/w/log" > "$zp/w/port" & wpid=$!   # and one that takes writes
+trap 'kill "$zpid" "$wpid" 2>/dev/null || true' EXIT
+for _ in $(seq 50); do [ ! -s "$zp/port" ] || [ ! -s "$zp/w/port" ] || break; sleep 0.1; done
+wurl="http://127.0.0.1:$(cat "$zp/w/port")"
 zurl="http://127.0.0.1:$(cat "$zp/port")"; zlog=(ZOTERO_API_KEY=test-key ZOTERO_LIBRARY_ID=1 ZOTERO_WEBDAV_USERNAME=me ZOTERO_WEBDAV_PASSWORD=webdav-pass)
 zenv() { env "${zlog[@]}" ZOTERO_API_URL="$zurl" ZOTERO_WEBDAV_URL="$zurl/dav/zotero/" ZOTERO_SHARE="$zp/share" ZOTERO_DONE="$zp/done.tsv" "$@"; }
 papers() { find "$1" -mindepth 1 -maxdepth 1 -name "AAAA*" | wc -l; }   # how many papers wait in <files folder>
@@ -314,6 +316,45 @@ zotero_two_runs() {   # the second waits for the first, so nothing is fetched tw
   local d a b; d=$(mktemp -d); cp -r "$zp/share/index" "$d/"
   zenv env ZOTERO_SHARE="$d" zotero-papers next 50 & a=$!; zenv env ZOTERO_SHARE="$d" zotero-papers next 50 & b=$!
   wait "$a" && wait "$b" && [ "$(papers "$d/files")" = 5 ]
+}
+zotero_adds() {   # against a second server that takes writes: the plan writes nothing; papers go in once, with their PDFs; look-alikes are left to the owner
+  local d="$zp/w" l="$zp/w/list.tsv" out n
+  for n in new sup report known wrong; do printf '%%PDF-1.4\n%s\n' "$n" > "$d/research/$n.pdf"; done
+  { printf 'file\tkind\tdoi\ttitle\tauthors\tyear\tproject\n'
+    printf '%s\n' "$d/research/new.pdf|main|10.5/NEW|A new paper about trees|Pine, P.; Oak, O.|2020|CIMP" "$d/research/sup.pdf|supplement|10.5/new|A new paper about trees||2020|CIMP" \
+      "$d/research/report.pdf|main||A government report|{Ministry of Forests}|2001|CIMP" "$d/research/known.pdf|main|10.1/20|Paper 20 with a tab|Name20, A|2010|CIMP" \
+      "$d/research/wrong.pdf|main|10.5/wrong|My own title of a paper||2001|CIMP" "/etc/passwd|main||Outside|||CIMP" | tr '|' '\t'; } > "$l"
+  out=$(wenv zotero-papers add "$l") || return 1; echo "$out"
+  grep -q '2 PDFs to add to a paper that is there, 2 to add, 2 for the owner' <<< "$out" && ! grep -v '^GET ' "$d/log" || return 1
+  if out=$(wenv env ZOTERO_API_KEY=test-key-ro zotero-papers add "$l" --apply 1 2>&1); then echo "$out"; return 1; fi
+  grep -q 'this key can only read' <<< "$out" || { echo "$out"; return 1; }
+  wenv zotero-papers add "$l" --apply 1 && wenv zotero-papers add "$l" --apply 50 || return 1   # stopped after one, then carried on
+  out=$(wenv zotero-papers add "$l" --apply 50) || return 1; echo "$out"; grep -q '^4 in Zotero already, 2 for the owner' <<< "$out" || return 1
+  cat "$d/share/added.tsv" "$d/share/add-report.tsv"
+  [ "$(grep -c '^PUT .*\.zip' "$d/log")" = 4 ] && ! grep '^DELETE' "$d/log" || return 1
+  awk -F'\t' '$5 == "A new paper about trees" && $6 == "Journal of Tests" && $8 == "agent-added" && $9 == "Added by agents/CIMP" && split($10, p, " ") == 2 {n++} END {exit n != 1}' \
+    "$d/share/index/items.tsv" || { grep NEW "$d/share/index/items.tsv"; return 1; }
+  grep -q 'Ministry of Forests_2001_A government report.pdf' "$d/share/index/attachments.tsv" || return 1
+  wenv zotero-papers next 50 && [ "$(find "$d/share/files" -name 'NEWI*.pdf' | wc -l)" = 4 ]   # what was uploaded can be fetched, checksums included
+}
+zotero_metadata() {   # empty fields and differences are listed apart; only what still has the old value is written; it can be undone
+  local m="$zp/w/share/metadata" out
+  wenv zotero-papers metadata check --find-dois || return 1; cat "$m"/*.tsv
+  grep -q $'^AAAA0005\tvolume\t\t7\t' "$m/fill.tsv" && grep -q $'^AAAA0005\tpublicationTitle\tJ\tJournal of Tests\t' "$m/changes.tsv" || return 1
+  grep -q $'^AAAA0007\tDOI\t\t10.5/found\t' "$m/changes.tsv" && grep -q $'^AAAA0006\t.*Something else entirely' "$m/look.tsv" || return 1
+  cp "$m/changes.tsv" "$m/ok.tsv"; printf 'AAAA0005\tissue\t99\t3\tx\tx\n' >> "$m/ok.tsv"   # issue is not 99 in Zotero: left alone
+  out=$(wenv zotero-papers metadata apply "$m/ok.tsv") || return 1; echo "$out"; grep -q 'wrote 2 fields on 2 items. Left alone: 1' <<< "$out" || return 1
+  wenv zotero-papers metadata apply "$m/fill.tsv" && wenv zotero-papers metadata apply "$m/applied.tsv" --undo | tee /dev/stderr | grep -q 'wrote 5 fields on 2 items' || return 1
+  printf 'item\tfield\told\tnew\nAAAA0005\ttags\t\tx\n' > "$m/bad.tsv"; if wenv zotero-papers metadata apply "$m/bad.tsv"; then return 1; fi
+  printf 'AAAA0005\n' > "$zp/w/done.tsv"; wenv zotero-papers tag-read && wenv zotero-papers index && grep -q $'^AAAA0005\t.*agent-read' "$zp/w/share/index/items.tsv"
+}
+wenv() { zenv env ZOTERO_API_URL="$wurl" ZOTERO_WEBDAV_URL="$wurl/dav/zotero/" ZOTERO_CROSSREF_URL="$wurl/crossref/works" ZOTERO_SHARE="$zp/w/share" ZOTERO_DONE="$zp/w/done.tsv" \
+  ZOTERO_ADD_ROOT="$zp/w/research" "$@"; }
+zotero_denied() {   # the tools that lose something for good are refused by name, and exist under that name
+  local t
+  for t in merge_duplicates delete_collection delete_annotation; do
+    grep -qx "zotero_$t" "$zp/tools" && jq -e --arg r "mcp__zotero__zotero_$t" '.permissions.deny | index($r)' "$zp/c/settings.json" && grep -q "^disabled_tools = .*\"zotero_$t\"" "$zp/c/config.toml" || return 1
+  done
 }
 zotero_only_reads() { [ -s "$zp/log" ] && ! grep -v '^GET ' "$zp/log"; }
 zotero_mcp_registered() {   # with the login in the environment only; the registered server starts offline; no value is written down
@@ -384,5 +425,8 @@ check "zotero-papers: a refused login or a broken server stops it"  zotero_stops
 check "zotero-papers: two runs at once"                             zotero_two_runs
 check "zotero-mcp: registered with the login, serves, writes no value down" zotero_mcp_registered
 check "zotero-mcp: not registered without the login"                zotero_mcp_not_elsewhere
-check "only GET requests were made"                                 zotero_only_reads
+check "zotero-mcp: the tools that delete for good are denied"        zotero_denied
+check "zotero-papers add: plan, write, carry on, nothing twice"     zotero_adds
+check "zotero-papers metadata and tag-read"                         zotero_metadata
+check "only GET requests were made"                                zotero_only_reads
 [ "$fail" -eq 0 ] && echo "SMOKE research-offline: ALL PASSED" || { echo "SMOKE research-offline: FAILURES"; exit 1; }
