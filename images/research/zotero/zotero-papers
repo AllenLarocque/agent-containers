@@ -336,8 +336,9 @@ def words(text):
 NUMBER = re.compile(r"\d+|[ivx]+")   # Part 2, Part II
 
 
-def alike(a, b):
-    """Two forms of one title: equal, one without its subtitle, or a few letters apart. Part I and Part II are not."""
+def alike(a, b, loose=False):
+    """Two forms of one title: equal, one without its subtitle, or spelled a little differently word by word (white and black spruce are not).
+    loose also accepts a few words more or less: to warn, never to match."""
     a, b = sorted((words(a), words(b)), key=len)
     if not a:
         return False
@@ -347,8 +348,14 @@ def alike(a, b):
         return not any(w == "part" or NUMBER.fullmatch(w) for w in b[len(a):len(a) + 2])
     if [w for w in a if NUMBER.fullmatch(w)] != [w for w in b if NUMBER.fullmatch(w)]:
         return False
-    match = difflib.SequenceMatcher(None, "".join(a), "".join(b), autojunk=False)
-    return match.real_quick_ratio() >= 0.85 and match.quick_ratio() >= 0.85 and match.ratio() >= 0.85
+    if len(a) == len(b) and all(v == w or close(v, w, 0.8) for v, w in zip(a, b)):
+        return True
+    return loose and close("".join(a), "".join(b), 0.85)
+
+
+def close(a, b, least):
+    match = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    return match.real_quick_ratio() >= least and match.quick_ratio() >= least and match.ratio() >= least
 
 
 def norm_doi(text):
@@ -418,7 +425,13 @@ def details(record, doi, template_for):
     data["creators"] = creators
     if not crossref_years(record):   # then it is only the day the DOI was made
         data["date"] = ""
+    elif "published" not in record:
+        data["date"] = iso(crossref_years(record)[0])
     return data
+
+
+def iso(parts):
+    return "-".join([str(parts[0]), *(str(p).zfill(2) for p in parts[1:])])
 
 
 def refused(error):
@@ -432,14 +445,18 @@ NO_WRITE = "Zotero refuses to write: this key can only read. See docs/runbooks/z
 class Library:
     """What is in Zotero, to find a paper by DOI, title or file."""
 
-    def __init__(self, top, attachments):
-        self.by_doi, self.by_md5, self.pdfs, self.empty, self.info = {}, {}, {}, {}, {}
+    def __init__(self, top, attachments, unreadable=()):   # unreadable: attachments whose file could not be downloaded
+        self.by_doi, self.by_md5, self.pdfs, self.empty, self.info, self.ours = {}, {}, {}, {}, {}, set()
         for key, i in top.items():
             if i["data"].get("itemType") not in ("attachment", "note"):
                 self.add(key, item_doi(i["data"]), i["data"].get("title"), i["data"].get("date"), i["data"].get("creators") or [])
+                if any(t.get("tag") == "agent-added" for t in i["data"].get("tags") or []):
+                    self.ours.add(key)
         for a in attachments:
             d = a["data"]
             item = d.get("parentItem") or a["key"]
+            if a["key"] in unreadable:
+                continue
             if d.get("md5"):
                 self.add_file(item, d["md5"], d.get("filename") or "pdf" if is_pdf(d) else None)
             elif (d.get("linkMode") or "").startswith("imported") and d.get("filename"):
@@ -455,9 +472,22 @@ class Library:
         if pdf_name:
             self.pdfs.setdefault(item, []).append(pdf_name)
 
+    def has_main(self, item):
+        return any(not SUPPLEMENT.search(name) for name in self.pdfs.get(item, []))
+
+    def unfinished(self, row):
+        """The item an earlier run made for this row, but stopped before its PDF was there"""
+        for key in self.ours - set(self.pdfs):
+            doi, title, year, _who = self.info[key]
+            if plain(title) and alike(title, row["title"]) and doi in ("", norm_doi(row.get("doi"))) and (doi or year == year_of(row.get("year"))):
+                return key
+        return None
+
     def find(self, row):
         """(item key or None, why the owner must look or None)"""
         want = row.get("item", "").strip()
+        if want in ("", "new") and (key := self.unfinished(row)):
+            return key, None
         if want == "new":
             return None, None
         if want:
@@ -469,10 +499,10 @@ class Library:
         if found:
             theirs = self.info[found[0]][1]
             return (found[0], None) if alike(title, theirs) else (None, f"Zotero has this DOI under another title: {found[0]} {cell(theirs)}")
-        near = [k for k, (_d, t, y, _w) in self.info.items() if (not year or not y or abs(year - y) <= 1 or plain(t) == plain(title)) and alike(title, t)]
+        near = [k for k, (_d, t, y, _w) in self.info.items() if (not year or not y or abs(year - y) <= 1 or plain(t) == plain(title)) and alike(title, t, loose=True)]
         if len(near) == 1:   # safe without a DOI only when all else agrees
             theirs, t, y, w = self.info[near[0]]
-            if plain(t) == plain(title) and year and y == year and not (doi and theirs) and not (who and w and who != w):
+            if plain(t) == plain(title) and year and y == year and not (doi and theirs) and who and who == w:
                 return near[0], None
         return None, f"like {' '.join(near)} in Zotero, but not surely the same (title, year, author or DOI)" if near else None
 
@@ -493,25 +523,23 @@ def pdf_md5(row):
 SUPPLEMENT = re.compile(r"supp|append|sup[ _-]?mat|[_ .-]s\d{1,3}\b", re.I)
 
 
-def decide(row, lib, unreadable=()):
+def decide(row, lib):
     """-> (action, item, why, path, md5); action: create, attach, have or look"""
     try:
         path, md5 = pdf_md5(row)
     except (ValueError, OSError) as e:
         return "look", "", str(e), None, None
-    if md5 in lib.by_md5 and lib.by_md5[md5] not in unreadable:
+    if md5 in lib.by_md5:
         return "have", lib.by_md5[md5], "this file is in Zotero", path, md5
     item, why = lib.find(row)
     if why:
         return "look", "", why, path, md5
     if row.get("kind", "").strip() == "supplement":
-        if item and item in lib.pdfs:
+        if item and lib.has_main(item):
             return "attach", item, "supplement", path, md5
         return "look", item or "", "a supplement: add the paper's own PDF first", path, md5
     if item in lib.pdfs and not row.get("item", "").strip():
-        if item in unreadable:
-            return "look", item, "Zotero lists a PDF for this paper, but it could not be downloaded (files/failed.tsv)", path, md5
-        if all(SUPPLEMENT.search(name) for name in lib.pdfs[item]):
+        if not lib.has_main(item):
             return "look", item, f"Zotero may only have a supplement of this paper: {'; '.join(lib.pdfs[item])}", path, md5
         return "have", item, "the paper has a PDF in Zotero", path, md5
     if item:
@@ -524,6 +552,9 @@ def new_item(row, record, template_for):
     doi = norm_doi(row.get("doi"))
     if record:
         data = details(record, doi, template_for)
+        kind = row.get("type", "").strip()
+        if data.get("itemType") == "document" and kind:   # a type Crossref does not name: the row knows better
+            data = {**template_for(kind), **{f: v for f, v in data.items() if f in template_for(kind) and f != "itemType"}}
     else:
         data = dict(template_for(row.get("type", "").strip() or ("journalArticle" if row.get("journal") or doi else "report")))
     data["creators"] = [c for c in data.get("creators") or [] if c.get("lastName") or c.get("name")] or names_in(row.get("authors"))
@@ -541,7 +572,7 @@ def file_name(row, path):
     """Author_Year_Title.pdf, as in the owner's library; a supplement keeps its own name."""
     name = row.get("name", "").strip()
     if not name and row.get("kind", "").strip() == "supplement":
-        name = path.name
+        name = path.name if SUPPLEMENT.search(path.name) else f"{path.stem} (supplement)"
     if not name:
         who = [a.get("lastName") or a.get("name") for a in names_in(row.get("authors"))]
         who = f"{who[0]} et al" if len(who) > 2 else "_".join(who)
@@ -589,17 +620,14 @@ def cmd_add(args):
     rows = [{k: v or "" for k, v in r.items() if k} for r in rows]
     zot = connect()
     top, attachments, _info = read_library(zot)
-    lib, unreadable = Library(top, attachments), {r["key"] for r in read_tsv(FAILED)}
-    before = {r["file"]: r["item"] for r in read_tsv(ADDED) if r["item"] in lib.info}
-    for row in rows:
-        if row.get("item", "").strip() == "new" and row["file"] in before:   # it was made by an earlier run
-            row["item"] = before[row["file"]]
-    plan = [(row, *decide(row, lib, unreadable)) for row in rows]
+    broken = {k for r in read_tsv(FAILED) for k in re.findall(r"\b([A-Z0-9]{8}): ", r["why"]) if k in r["pdfs"].split()}
+    lib = Library(top, attachments, broken)
+    plan = [(row, *decide(row, lib)) for row in rows]
     records = crossref([norm_doi(r.get("doi")) for r, action, *_ in plan if action == "create"])
     template_for, shelves = write._memoized_item_template_fn(zot), {}
     report, counts, done, failures = [], {}, 0, 0
     for row, *_ in plan:
-        action, item, why, path, md5 = decide(row, lib, unreadable)   # again: a row before it may have added the paper
+        action, item, why, path, md5 = decide(row, lib)   # again: a row before it may have added the paper
         record = records.get(norm_doi(row.get("doi")))
         title = (record or {}).get("title") or [""]
         if action == "create" and title[0] and not alike(title[0], row["title"]):
@@ -679,9 +707,12 @@ def better_authors(mine, their):
     """Crossref's authors, but ours wherever the surname is the same and the first name does not contradict it: ours may be fuller"""
     out = []
     for n, t in enumerate(their):
-        m = mine[n] if n < len(mine) else {}
+        m = mine[n] if n < len(mine) and surname(mine[n]) == surname(t) else {}
+        others = [c for c in mine if surname(c) == surname(t)]
+        if not m and len(others) == 1:   # in another place in our list
+            m = others[0]
         ours, theirs = plain(m.get("firstName")), plain(t.get("firstName"))
-        keep = m and surname(m) == surname(t) and (m.get("name") or not theirs or (ours and ours[0] == theirs[0]))
+        keep = m and (m.get("name") or not theirs or (ours and ours[0] == theirs[0]))
         out.append(m if keep else t)
     return out
 
@@ -699,7 +730,7 @@ def compare(data, cr, theirs):
             out.append(("authors", names_out(mine), better))
     dates = crossref_years(cr)
     if dates and "date" in data and year_of(data["date"]) not in [d[0] for d in dates]:
-        out.append(("date", cell(data["date"]), "-".join([str(dates[0][0]), *(str(p).zfill(2) for p in dates[0][1:])])))
+        out.append(("date", cell(data["date"]), iso(dates[0])))
     for field in SIMPLE + ONLY_FILL:
         mine, their = cell(data.get(field)), cell(theirs.get(field))
         if field in data and their and (not mine or (field in SIMPLE and not same(field, mine, their, cr))):
@@ -812,21 +843,26 @@ def apply_edits(by_item, did_what, undo=None):
     zot, kept, wrote, items, failed = connect(), {}, 0, 0, {}
 
     def change(key, data):
-        kept[key] = []
+        earlier, kept[key] = {r["field"]: r for r in kept.get(key, [])}, []   # not empty: the item changed while we wrote, and this is a fresh copy
         for field, is_still, set_new in by_item[key]:
-            if (field == "authors" or field in data) and is_still(data):
+            if field in earlier and raw(data, field) == earlier[field]["new"]:   # our write did arrive
+                kept[key].append(earlier[field])
+            elif (field == "authors" or field in data) and is_still(data):
                 old, was = raw(data, field), shown(data, field)
                 set_new(data)
                 kept[key].append({"item": key, "field": field, "old": old, "new": raw(data, field), "was": was, "is": shown(data, field)})
         return kept[key]
 
     def keep():
-        if undo and (rows := [r for did in kept.values() for r in did]):
-            write_text(undo, json.dumps(rows, indent=1, ensure_ascii=False) + "\n")
+        if undo:
+            write_text(undo, json.dumps([r for did in kept.values() for r in did], indent=1, ensure_ascii=False) + "\n")
 
     keys = list(by_item)
     for start in range(0, len(keys), 50):
         done, failures = edit_items(zot, keys[start:start + 50], change, keep)
+        for key in failures:
+            kept.pop(key, None)
+        keep()   # again: only what was written
         rows = [r for did in done.values() for r in did]
         log_rows(META / "applied.tsv", ["when", "what", "item", "field", "old", "new"],
                  [{"when": now(), "what": did_what, "item": r["item"], "field": r["field"], "old": r["was"], "new": r["is"]} for r in rows])
@@ -835,7 +871,7 @@ def apply_edits(by_item, did_what, undo=None):
     print(f"{did_what}: {wrote} fields on {items} items. Left alone: {sum(map(len, by_item.values())) - wrote} (another value in Zotero now, or not written)")
     for key, why in failed.items():
         print(f"  {key}: {why}")
-    if undo and undo.is_file():
+    if undo and wrote:
         print(f"To put the old values back: zotero-papers metadata undo {undo}")
 
 
@@ -877,6 +913,8 @@ def cmd_tag_read(args):
         return True
 
     done, failures = edit_items(connect(), todo, change) if todo else ({}, {})
+    if done:
+        read_library(connect())   # so the next run begins after these
     print(f"tagged {len(done)} papers agent-read, {len(failures)} not")
 
 

@@ -340,7 +340,11 @@ zotero_adds() {   # against a second server that takes writes: the plan writes n
   printf '%%PDF-1.4\nhalf\n' > "$d/research/half.pdf"; printf 'file\ttitle\tdoi\tname\n%s\tPaper 30 with a tab\t10.1/30\tHALF\n' "$d/research/half.pdf" > "$d/half.tsv"
   wenv zotero-papers add "$d/half.tsv" --apply 1; wenv zotero-papers add "$d/half.tsv" --apply 1 | tee /dev/stderr | grep -q '^1 attached' || return 1
   [ "$(grep -c HALF.pdf "$d/share/index/attachments.tsv")" = 1 ] && grep -q 'HALF.pdf.*\w\{32\}$' "$d/share/index/attachments.tsv" || return 1
-  wenv zotero-papers next 50 && [ "$(find "$d/share/files" -name 'NEWI*.pdf' | wc -l)" = 5 ]   # what was uploaded can be fetched, checksums included
+  # item=new, stopped between the item and its PDF: the next run finishes that item
+  printf '%%PDF-1.4\nnew2\n' > "$d/research/new2.pdf"; printf 'file\ttitle\tyear\titem\n%s\tAnother report with no author\t2003\tnew\n' "$d/research/new2.pdf" > "$d/new2.tsv"
+  wenv env ZOTERO_WEBDAV_PASSWORD=wrong zotero-papers add "$d/new2.tsv" --apply 1; rm "$d/share/added.tsv"; wenv zotero-papers add "$d/new2.tsv" --apply 1 || return 1
+  [ "$(grep -c 'Another report with no author' "$d/share/index/items.tsv")" = 1 ] || return 1
+  wenv zotero-papers next 50 && [ "$(find "$d/share/files" -name 'NEWI*.pdf' | wc -l)" -ge 6 ]   # what was uploaded can be fetched, checksums included
 }
 zotero_metadata() {   # empty fields and differences are listed apart; only what still has the old value is written; it can be undone
   local m="$zp/w/share/metadata" out f
@@ -355,7 +359,8 @@ zotero_metadata() {   # empty fields and differences are listed apart; only what
   for out in 1 2; do for f in "$m"/undo/*.json; do wenv zotero-papers metadata undo "$f" || return 1; done; done   # twice: the second changes nothing
   wenv zotero-papers index && awk -F'\t' '$1 == "AAAA0005" && $6 == "J" || $1 == "AAAA0007" && $7 == "" {n++} END {exit n != 2}' "$zp/w/share/index/items.tsv" || return 1
   printf 'item\tfield\told\tnew\nAAAA0005\ttags\t\tx\n' > "$m/bad.tsv"; if wenv zotero-papers metadata apply "$m/bad.tsv"; then return 1; fi
-  printf 'AAAA0005\n' > "$zp/w/done.tsv"; wenv zotero-papers tag-read && wenv zotero-papers index && grep -q $'^AAAA0005\t.*agent-read' "$zp/w/share/index/items.tsv"
+  printf 'AAAA0005\nAAAA0007\n' > "$zp/w/done.tsv"; wenv zotero-papers tag-read --items 1 && wenv zotero-papers tag-read --items 1 || return 1
+  [ "$(grep -c agent-read "$zp/w/share/index/items.tsv")" = 2 ]
 }
 wenv() { zenv env ZOTERO_API_URL="$wurl" ZOTERO_WEBDAV_URL="$wurl/dav/zotero/" ZOTERO_CROSSREF_URL="$wurl/crossref/works" ZOTERO_SHARE="$zp/w/share" ZOTERO_DONE="$zp/w/done.tsv" \
   ZOTERO_ADD_ROOT="$zp/w/research" "$@"; }
