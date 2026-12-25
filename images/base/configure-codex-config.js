@@ -102,7 +102,7 @@ command = "${ZOTERO_MCP}"
 args = ["serve"]
 env_vars = ["ZOTERO_API_KEY", "ZOTERO_LIBRARY_ID", "ZOTERO_WEBDAV_URL", "ZOTERO_WEBDAV_USERNAME", "ZOTERO_WEBDAV_PASSWORD"]
 env = { ZOTERO_MCP_TOOLSETS = "duplicates", ZOTERO_NO_CLAUDE = "true" }
-disabled_tools = ["zotero_merge_duplicates", "zotero_delete_collection", "zotero_delete_annotation"]   # as in configure-claude-settings.js
+disabled_tools = ["zotero_merge_duplicates", "zotero_manage_collection", "zotero_delete_annotation"]   # as in configure-claude-settings.js
 # Managed by agent-containers: zotero (end)
 `;
 let after = apply(before.replace(/\n?# Managed by agent-containers: zotero \(start\)\n[\s\S]*?# Managed by agent-containers: zotero \(end\)\n/, ''));

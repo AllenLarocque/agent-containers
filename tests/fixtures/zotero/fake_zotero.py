@@ -42,7 +42,7 @@ COLLECTIONS = [{"key": "CCCC0001", "version": 1, "data": {"key": "CCCC0001", "na
                {"key": "CCCC0002", "version": 1, "data": {"key": "CCCC0002", "name": "Fire", "parentCollection": "CCCC0001"}}]
 
 WRITABLE = "--writable" in sys.argv
-STORE, SERIAL = {}, itertools.count(1)   # the uploaded files; new keys
+STORE, SERIAL, REFUSE = {}, itertools.count(1), iter([1] * 4)   # the uploaded files; new keys; how often HALF.pdf fails
 CREATOR = [{"creatorType": "author", "firstName": "", "lastName": ""}]
 FIELDS = {"journalArticle": ["title", "creators", "abstractNote", "publicationTitle", "volume", "issue", "pages", "date", "DOI", "ISSN", "url", "extra"],
           "report": ["title", "creators", "abstractNote", "institution", "date", "url", "extra"],
@@ -150,6 +150,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/users/1/collections":
                 key = f"NEWC{next(SERIAL):04d}"
                 COLLECTIONS.append({"key": key, "version": 1, "data": {"key": key, "name": d["name"], "parentCollection": d["parentCollection"]}})
+            elif key in everything and d.get("filename") == "HALF.pdf" and d.get("md5") and next(REFUSE, None):
+                return self.send(500, b"no", "text/plain")   # the checksum of this file is refused at first
             elif key in everything:
                 everything[key]["data"].update(d)
                 everything[key]["version"] = everything[key]["data"]["version"] = everything[key]["version"] + 1
