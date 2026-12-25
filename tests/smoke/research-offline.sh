@@ -280,7 +280,7 @@ papers() { find "$1" -mindepth 1 -maxdepth 1 -name "AAAA*" | wc -l; }   # how ma
 zotero_index() {   # both pages, a cell with a tab, no note text, the linked file counted apart
   zenv zotero-papers index || return 1
   [ "$(wc -l < "$zp/share/index/items.tsv")" = 121 ] && [ "$(awk -F'\t' 'NF != 12' "$zp/share/index/items.tsv" | wc -l)" = 0 ] || return 1
-  jq -e '.items == 120 and .pdfs == 10 and .linked_pdfs_not_stored_in_zotero == 1' "$zp/share/index/index.json" || return 1
+  jq -e '.items == 120 and .pdfs == 11 and .linked_pdfs_not_stored_in_zotero == 1' "$zp/share/index/index.json" || return 1
   grep -q $'^AAAA0005\t.*\tForest/Fire\tBBBB0005\t' "$zp/share/index/items.tsv" || return 1
   if grep -r "PRIVATE NOTE" "$zp/share"; then return 1; fi
 }
@@ -290,6 +290,8 @@ zotero_next() {   # stops at N; a processed paper goes and is never fetched agai
   jq -e '.zotero_key == "AAAA0009" and (.files[0].sha256 | length) == 64' "$f/AAAA0009/metadata.json" || return 1
   printf 'key\nAAAA0009\n' > "$zp/done.tsv"
   zenv zotero-papers next 50 && [ ! -e "$f/AAAA0009" ] && [ "$(papers "$f")" = 5 ] || return 1
+  # one good PDF and one missing file: handed over, and the missing one is named
+  jq -e '[.files[].key] == ["BBBB0006"] and [.not_saved[].key] == ["BBBB0106"]' "$f/AAAA0006/metadata.json" || return 1
   grep -q '^AAAA0010.*CRC' "$f/failed.tsv" && grep -q '^AAAA0011.*checksum' "$f/failed.tsv" || return 1
   grep -q '^AAAA0001.*not found' "$f/failed.tsv" && grep -q '^AAAA0002.*not a PDF' "$f/failed.tsv" || return 1
   zenv zotero-papers status | tee /dev/stderr | grep -q 'done 1, waiting in files/ 5, failed 4, left 0'
