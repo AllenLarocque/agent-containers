@@ -1,7 +1,7 @@
 """A tiny Zotero Web API + WebDAV server on 127.0.0.1, for tests of zotero-papers and zotero-mcp. Prints its port.
 Library: 120 items (so it takes two pages). AAAA0000: one good PDF. AAAA0001: its file is missing from WebDAV. AAAA0002: the file is
 no PDF. AAAA0003: a linked file only. AAAA0004: a note. AAAA0010: a damaged zip.
-AAAA0011: a file cut short. The rest: no file, except AAAA0005 to AAAA0009 (good PDFs). With /broken/ for /dav/, WebDAV answers 500.
+AAAA0011: a file cut short. AAAA0006 also has a second PDF, listed first, whose file is missing. The rest: no file, except AAAA0005 to AAAA0009 (good PDFs). With /broken/ for /dav/, WebDAV answers 500.
 Every request that is not a GET, and every request without the right login, is refused; --log FILE records method and path."""
 import base64, hashlib, io, json, sys, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,13 +26,13 @@ def item(n):
 
 def attachment(n):
     mode = "linked_file" if n == 3 else "imported_file"
-    d = {"key": f"BBBB{n:04d}", "version": 1, "itemType": "attachment", "parentItem": f"AAAA{n:04d}", "title": "PDF", "filename": f"p{n}.pdf",
+    d = {"key": f"BBBB{n:04d}", "version": 1, "itemType": "attachment", "parentItem": f"AAAA{n % 100:04d}", "title": "PDF", "filename": f"p{n}.pdf",
          "linkMode": mode, "contentType": "application/pdf", "md5": hashlib.md5(PDF).hexdigest(), "tags": []}
     return {"key": d["key"], "version": 1, "meta": {}, "data": d}
 
 
 ITEMS = [item(n) for n in range(120)]
-ATTACHMENTS = [attachment(n) for n in (0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11)]
+ATTACHMENTS = [attachment(n) for n in (0, 1, 2, 3, 5, 106, 6, 7, 8, 9, 10, 11)]
 COLLECTIONS = [{"key": "CCCC0001", "version": 1, "data": {"key": "CCCC0001", "name": "Forest", "parentCollection": False}},
                {"key": "CCCC0002", "version": 1, "data": {"key": "CCCC0002", "name": "Fire", "parentCollection": "CCCC0001"}}]
 
