@@ -90,7 +90,7 @@ itself, or test the tool on an item cited in a document.
 Decided with the owner on 2026-12-25. The Zotero key gets write access, after a fresh backup. `zotero-papers` gets three writing commands,
 built on `zotero-mcp`'s own functions:
 
-- `add` works through a list of PDFs. It finds papers that are in Zotero already by checksum, DOI, then title and year; takes the details from
+- `add` works through a list of PDFs. It finds papers that are in Zotero already by checksum, DOI and title, or title, year and author; takes the details from
   Crossref; uploads the PDF to the WebDAV storage. What it cannot match safely goes to the owner. New papers are tagged `agent-added`, in a
   collection per project. This brings in the papers the library was built from; the copies in the projects' folders stay.
 - `metadata check` and `metadata apply` compare the library with Crossref. Empty fields are filled; a value that is there changes only from a list

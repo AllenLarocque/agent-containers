@@ -297,6 +297,7 @@ init_connector(){ # $1 dir (must be empty), $2 --name (must be empty or zotero_c
     [ -f "$other" ] && [ -z "$mem" ] || continue
     mem="$(conf_get "$other" AGENT_MEMORY_DIR)"
   done
+  local exchange="#RESEARCH_DIR="; ! real_dir "$rd/_general" || exchange="RESEARCH_DIR=$rd"
   { [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; } || die "config already exists: $cfg (edit it there; init never overwrites)"
   local old_umask; old_umask=$(umask)
   umask 077
@@ -318,8 +319,8 @@ IMAGE=research
 ZOTERO_DIR=$zot
 # The paper library, mounted READ-ONLY: zotero-papers reads there which papers are done. Empty = no mount.
 PAPER_LIBRARY_DIR=$lib
-# The research exchange, mounted READ-ONLY at /research: the papers found there can be added to Zotero. Remove the line = no mount.
-RESEARCH_DIR=$rd
+# The research exchange, mounted READ-ONLY at /research: the papers found there can be added to Zotero. No such line = no mount.
+$exchange
 AGENT_MEMORY_DIR=${mem:-$HOME/agent-memory}
 # Host port for this container's T3 Code server (127.0.0.1 only); unique per project.
 T3_PORT=$(next_t3_port)
@@ -551,7 +552,7 @@ check_research(){ # only up and config: stop/down/status must work whatever the 
     [[ $(research_dir "$1") == /* ]] || die "RESEARCH_DIR='$(research_dir "$1")' in $1/project.conf: must be an absolute path"
   fi
   if connector_reads_exchange "$1"; then
-    [ -d "$(research_dir "$1")/_general" ] || die "RESEARCH_DIR='$(research_dir "$1")' in $1/project.conf: no research exchange there (it has no _general folder)"
+    real_dir "$(research_dir "$1")/_general" || die "RESEARCH_DIR='$(research_dir "$1")' in $1/project.conf: no research exchange there (it has no real _general folder)"
   fi
 }
 # ---- the paper library: one host folder outside the exchange, at the same container path everywhere. The processor writes it;

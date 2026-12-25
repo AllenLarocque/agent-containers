@@ -27,7 +27,7 @@ library; `research` finds new ones.
 The owner may give you a Zotero key that can write. If `zotero-papers` says the key can only read, tell the owner, and do not look for another way.
 
 - **By yourself, once the owner has asked for the kind of work:** add papers from a list with their PDFs, add a missing PDF, fill empty fields
-  from `metadata/fill.tsv`, and run `zotero-papers tag-read`.
+  from `metadata/fill.tsv`, and tag the papers that were read with `zotero-papers tag-read --items 5`, then without `--items`.
 - **Only from a list the owner approved in chat:** change a value that is there (`metadata/changes.tsv`), change a title or an author by hand,
   move an item to the trash, take an item out of a collection, or rename files. Show the list first: item, old value, new value.
 - **Never:** merge items, delete a collection or a highlight, or empty the trash. Merging and renaming files are done in Zotero itself: prepare the list.
@@ -41,7 +41,8 @@ The owner may give you a Zotero key that can write. If `zotero-papers` says the 
 `paper_processor` or the owner gives you a list, usually `/research/_general/paper-library/zotero-add.tsv`. Its columns are in `zotero-papers --help`.
 1. `zotero-papers add LIST` writes nothing. Tell the owner the counts, and the rows marked `look` in `add-report.tsv` with their reasons.
 2. After the owner's go: `zotero-papers add LIST --apply 5`, and so on. Stopping it is safe: the same command carries on.
-3. For a row marked `look` that the owner has decided on, copy it to your own list with the Zotero key, or `new`, in the column `item`.
+3. For a row marked `look` that the owner has decided on, copy it to your own list with the Zotero key, or `new`, in the column `item`. Check most
+   of them yourself first: open the PDF and the Zotero item, and give the owner your recommendation. A supplement is `look` until its paper has a PDF.
 
 New papers have the tag `agent-added` and are in the collection `Added by agents`, under their project.
 
@@ -53,7 +54,7 @@ New papers have the tag `agent-added` and are in the collection `Added by agents
    short author list. Sort out what is clearly an error, group it by kind, and show the owner. Put the approved rows in a new file, then
    `zotero-papers metadata apply` that file.
 4. `metadata/look.tsv` holds DOIs that seem to belong to another paper. Find out which is wrong and propose a correction.
-5. `metadata apply FILE --undo` puts the old values back. `metadata/applied.tsv` is the log.
+5. Each `metadata apply` prints the `metadata undo` command that puts the exact old values back. `metadata/applied.tsv` is the log.
 
 ## Handing over papers
 

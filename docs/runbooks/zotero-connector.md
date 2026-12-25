@@ -88,13 +88,16 @@
 With it, the connector can add the papers in the research folders to Zotero with their PDFs, and correct titles, authors and other details.
 
 1. **Make a fresh backup**: the Zotero data folder (close Zotero first) and the `zotero` folder in your WebDAV storage. The connector cannot undo everything.
-2. **Let it read the research folders and look up DOIs.** This also shows both changes:
+2. **Let it read the research folders and look up DOIs.** It prints the two lines it added:
 
    ```bash
    C=~/.config/agent-containers; Z=$C/zotero_connector
-   grep -q '^RESEARCH_DIR=' $Z/project.conf || printf '\n%s\n' "$(grep '^RESEARCH_DIR=' $C/paper_processor/project.conf)" >> $Z/project.conf
-   grep -qx api.crossref.org $Z/allowlist || printf '\napi.crossref.org\n' >> $Z/allowlist
-   grep '^RESEARCH_DIR=' $Z/project.conf; tail -n 1 $Z/allowlist
+   R="$(sed -n 's/^RESEARCH_DIR=//p' $C/research/project.conf)"; R="${R:-$HOME/agent-research}"
+   if [ -d "$R/_general" ]; then
+     sed -i '/^RESEARCH_DIR=/d' $Z/project.conf; printf '\nRESEARCH_DIR=%s\n' "$R" >> $Z/project.conf
+     grep -qx api.crossref.org $Z/allowlist || printf '\napi.crossref.org\n' >> $Z/allowlist
+     grep '^RESEARCH_DIR=' $Z/project.conf; grep -x api.crossref.org $Z/allowlist
+   else echo "STOP: no research folders in $R"; fi
    ```
 
 3. **Let the key write.** On <https://www.zotero.org/settings/security#applications>, edit the connector's key and tick **Allow write access** for the
