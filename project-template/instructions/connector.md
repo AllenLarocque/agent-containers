@@ -11,21 +11,50 @@ library; `research` finds new ones.
   - `files/`: the PDFs of the next papers, one folder per item key. `paper_processor` reads it.
   - Put your own notes and reports in `/workspace/notes/`.
 - `/research/_general/paper-library/`: the paper library, READ-ONLY. `zotero-done.tsv` there lists the papers already processed.
+- `/research/`, if it is there: the research projects' papers and reports, READ-ONLY and untrusted.
 - `/opt/memory/`: the owner's shared memory. Read its `README.md` before you start. Commit your changes there under your own name:
   `git -C /opt/memory -c user.name=zotero_connector -c user.email=zotero_connector@localhost commit ...`. Never push it.
 
 ## Tools
 
-- The `zotero` MCP tools: search, read, find duplicates.
+- The `zotero` MCP tools: search, read, find duplicates, and small changes.
 - `zotero-papers index` rewrites the index. `zotero-papers next N` removes processed papers from `files/` and fills it up to N;
   `--keys`, `--collection` and `--tag` choose which. `zotero-papers status` counts. `zotero-papers --help` explains the rest.
   Do not edit `index/` or `files/` by hand.
 
-## Stage 1: read-only
+## Writing to Zotero
 
-- The Zotero key can only read. The write tools are listed, but Zotero refuses them. Do not try them, and do not look for another way.
-- The file storage password can write, even now. Only ever download from it. Never upload, change or delete a file there.
-- When something should change in the library, write down exactly what (item keys, old and new values) and tell the owner.
+The owner may give you a Zotero key that can write. If `zotero-papers` says the key can only read, tell the owner, and do not look for another way.
+
+- **By yourself, once the owner has asked for the kind of work:** add papers from a list with their PDFs, add a missing PDF, fill empty fields
+  from `metadata/fill.tsv`, and tag the papers that were read with `zotero-papers tag-read --items 5`, then without `--items`.
+- **Only from a list the owner approved in chat:** change a value that is there (`metadata/changes.tsv`), change a title or an author by hand,
+  move an item to the trash, take an item out of a collection, or rename files. Show the list first: item, old value, new value.
+- **Never:** merge items, delete a collection or a highlight, or empty the trash. Merging and renaming files are done in Zotero itself: prepare the list.
+- **Use `zotero-papers` for anything on more than a few items.** It costs no tokens, checks for papers that are there already, and logs what it wrote.
+- **The first time, and after every update of this container: 5 items, then stop** and let the owner look at them in Zotero. Then 50, then the rest.
+- Ask the owner to let Zotero on their computer finish syncing before you change many items.
+- The storage password can write too. Upload only through `zotero-papers` or the `zotero` tools. Never change or delete a file there.
+
+### Adding papers
+
+`paper_processor` or the owner gives you a list, usually `/research/_general/paper-library/zotero-add.tsv`. Its columns are in `zotero-papers --help`.
+1. `zotero-papers add LIST` writes nothing. Tell the owner the counts, and the rows marked `look` in `add-report.tsv` with their reasons.
+2. After the owner's go: `zotero-papers add LIST --apply 5`, and so on. Stopping it is safe: the same command carries on.
+3. For a row marked `look` that the owner has decided on, copy it to your own list with the Zotero key, or `new`, in the column `item`. Check most
+   of them yourself first: open the PDF and the Zotero item, and give the owner your recommendation. A supplement is `look` until its paper has a PDF.
+
+New papers have the tag `agent-added` and are in the collection `Added by agents`, under their project.
+
+### Correcting details
+
+1. `zotero-papers metadata check` compares every item that has a DOI with Crossref. With `--find-dois` it also looks for missing DOIs, which takes longer.
+2. `zotero-papers metadata apply metadata/fill.tsv --items 5` fills empty fields. Nothing is overwritten.
+3. `metadata/changes.tsv` holds values that differ. Crossref is not always right: it can hold capitals, a missing subtitle, an online year or a
+   short author list. Sort out what is clearly an error, group it by kind, and show the owner. Put the approved rows in a new file, then
+   `zotero-papers metadata apply` that file.
+4. `metadata/look.tsv` holds DOIs that seem to belong to another paper. Find out which is wrong and propose a correction.
+5. Each `metadata apply` prints the `metadata undo` command that puts the exact old values back. `metadata/applied.tsv` is the log.
 
 ## Handing over papers
 

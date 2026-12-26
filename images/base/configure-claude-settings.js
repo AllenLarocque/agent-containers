@@ -73,13 +73,16 @@ json.permissions = Object.assign({}, json.permissions, { defaultMode: 'bypassPer
 // version bump that adds or renames one cannot slip through.
 const PAPER_SEARCH = '/opt/paper-tools/venv/bin/paper-search-mcp';
 const PAPER_SEARCH_DENY = ['download_scihub', 'download_with_fallback'].map((t) => `mcp__paper-search__${t}`);
+// zotero-mcp tools that lose something for good: a merge that does not record the old item's key (citations in Word documents
+// lose the paper), and deletions that do not go to Zotero's trash (manage_collection deletes too). Merging is done in Zotero itself.
+const ZOTERO_DENY = ['merge_duplicates', 'manage_collection', 'delete_annotation'].map((t) => `mcp__zotero__zotero_${t}`);
 const profileFile = process.env.AGENT_PROFILE_FILE || '/etc/firewall/profile';  // override: smoke tests only
 let research = false;
 try {
   research = fs.readFileSync(profileFile, 'utf8').trim() === 'PROFILE=research';
 } catch (e) { /* absent = builder */ }
 const deny = Array.isArray(json.permissions.deny) ? json.permissions.deny : [];
-json.permissions.deny = deny.concat(PAPER_SEARCH_DENY.filter((r) => !deny.includes(r)));
+json.permissions.deny = deny.concat([...PAPER_SEARCH_DENY, ...ZOTERO_DENY].filter((r) => !deny.includes(r)));
 
 // Hooks ship DISABLED until the user's hooks review (spec §8). Fail loudly if anything set them.
 if (Object.prototype.hasOwnProperty.call(json, 'hooks')) {

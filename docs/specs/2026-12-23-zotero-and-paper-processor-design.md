@@ -87,12 +87,20 @@ itself, or test the tool on an item cited in a document.
 
 ## Stage 2: writing
 
-A second key with write access, after the owner has looked at stage 1 and made a fresh backup. Then the
-connector tags processed papers `agent-processed`, adds the short note, adds papers tagged `agent-added`,
-and tidies the library on request. It also brings in the papers the library was
-built from: matched by DOI, then title, so one already in Zotero gets its missing PDF and not a second entry. The copies in
-the projects' folders stay until the uploads are checked and the owner agrees to remove them. Its instructions say: ask before trashing or merging, and at most 200 writes a
-day until the owner lifts that.
+Decided with the owner on 2026-12-25. The Zotero key gets write access, after a fresh backup. `zotero-papers` gets three writing commands,
+built on `zotero-mcp`'s own functions:
+
+- `add` works through a list of PDFs. It finds papers that are in Zotero already by checksum, DOI and title, or title, year and author; takes the details from
+  Crossref; uploads the PDF to the WebDAV storage. What it cannot match safely goes to the owner. New papers are tagged `agent-added`, in a
+  collection per project. This brings in the papers the library was built from; the copies in the projects' folders stay.
+- `metadata check` and `metadata apply` compare the library with Crossref. Empty fields are filled; a value that is there changes only from a list
+  the owner approved; every change is logged and can be undone.
+- `tag-read` tags the papers that were read.
+
+The connector sees the research exchange read-only, and its allowlist gains `api.crossref.org`. Its instructions say what needs the owner's approval.
+The key cannot enforce that; three `zotero-mcp` tools that lose something for good are denied by name. The backup and Zotero's trash are the
+safeguard. Merging and renaming files are done in Zotero itself, with scripts. Notes in Zotero wait for the Obsidian work. No daily limit: the
+connector starts with 5 items, then 50, and the owner looks in between.
 
 ## Security: what is kept, what is accepted
 

@@ -3,7 +3,7 @@
 # ~/.config/agent-containers/zotero_connector/compose.yaml. Owner-edited; started only by `agent-up up zotero_connector`.
 # Its agent manages the Zotero library. The Zotero and WebDAV logins come from 1Password (project.env). No GitHub token, no
 # project folder. The generated .generated/research.yaml adds: the read-only agent instructions, the Zotero share read-write at
-# /workspace, and the paper library READ-ONLY at /research/_general/paper-library.
+# /workspace, the paper library READ-ONLY at /research/_general/paper-library, and with RESEARCH_DIR the research exchange READ-ONLY.
 name: ${PROJECT:?set PROJECT in project.conf}
 services:
   agent:

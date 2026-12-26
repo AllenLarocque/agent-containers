@@ -2960,9 +2960,14 @@ rm -rf "$H/agent-memory"; check "init --profile connector" qau init --profile co
 check "  ...and the shared memory folder when there is none" test -d "$H/agent-memory/.git"
 check "  ...the share beside the exchange, created; the processor's library" \
   bash -c 'grep -qx "ZOTERO_DIR=$2" "$1" && [ -d "$2" ] && grep -qx "PAPER_LIBRARY_DIR=$3" "$1"' _ "$ZC/project.conf" "$ZD" "$QLIB"
+check "  ...the exchange is there, so it is in the config" grep -qx "RESEARCH_DIR=$QRD" "$ZC/project.conf"
+mv "$ZC" "$T/zc.keep"; mv "$QRD/_general" "$T/general.keep"
+check "init --profile connector without an exchange" qau init --profile connector
+check "  ...leaves RESEARCH_DIR out" bash -c 'grep -qx "#RESEARCH_DIR=" "$1" && ! grep -q "^RESEARCH_DIR=" "$1"' _ "$ZC/project.conf"
+rm -rf "$ZC"; mv "$T/zc.keep" "$ZC"; mv "$T/general.keep" "$QRD/_general"
 check "  ...project.env holds only op:// references to its own vault, five of them" \
   bash -c '[ "$(grep -c "^ZOTERO_[A-Z_]*=op://agent-zotero_connector/" "$1")" = 5 ] && [ "$(grep -vc "^#" "$1")" = 5 ]' _ "$ZC/project.env"
-check "  ...the allowlist adds Zotero and Koofr" bash -c 'grep -qx api.zotero.org "$1" && grep -qx app.koofr.net "$1"' _ "$ZC/allowlist"
+check "  ...the allowlist adds Zotero and Koofr" bash -c 'grep -qx api.zotero.org "$1" && grep -qx api.crossref.org "$1" && grep -qx app.koofr.net "$1"' _ "$ZC/allowlist"
 refuses "init --profile connector never overwrites" 'already exists' qau init --profile connector
 sed -i "s/REPLACE_WITH_DIGEST/$H64/" "$ZC/compose.yaml"; qset zotero_connector AGENT_MEMORY_DIR "$ZMEM"
 : > "$DLOG"; : > "$OPLOG"; QOWN=(OP_SERVICE_ACCOUNT_TOKEN=sat-zotero)
@@ -2970,7 +2975,15 @@ check "up zotero_connector" qau up zotero_connector
 check "  ...through op run with its project.env" grep -q "run --env-file $ZC/project.env -- docker compose .* -p zotero_connector up -d" "$OPLOG"
 check "  ...the share is its working folder, read-write" test "$(mnt "$ZO" "$ZD" /workspace)" = rw
 check "  ...the paper library is read-only" test "$(mnt "$ZO" "$QLIB" "$QT")" = ro
-check "  ...it does not see the research exchange" bash -c '! grep -qF "source: \"$2\"" "$1"' _ "$ZO" "$QRD"
+check "  ...the research exchange is read-only" test "$(mnt "$ZO" "$QRD" /research)" = ro
+check "  ...with the paper library mounted over it" bash -c '[ "$(grep -n "target: \"*/research\"*$" "$1" | cut -d: -f1)" -lt "$(grep -n "target: \"*$2\"*$" "$1" | cut -d: -f1)" ]' _ "$ZO" "$QT"
+qset zotero_connector RESEARCH_DIR; check "up zotero_connector without RESEARCH_DIR" qau up zotero_connector
+check "  ...does not see the research exchange" bash -c '! grep -qF "source: \"$2\"" "$1"' _ "$ZO" "$QRD"
+qset zotero_connector RESEARCH_DIR "$QRD"
+zfail RESEARCH_DIR "$T/noexch" "up zotero_connector refuses a missing exchange" 'no research exchange there'
+mkdir -p "$T/lnexch" "$T/lntarget"; ln -s "$T/lntarget" "$T/lnexch/_general"
+zfail RESEARCH_DIR "$T/lnexch" "up zotero_connector refuses a symlinked _general" 'no research exchange there'
+zfail RESEARCH_DIR rel "up zotero_connector refuses a relative exchange" 'absolute path'
 check "  ...index/ and files/ exist" test -d "$ZD/index" -a -d "$ZD/files"
 check "  ...its own instructions" cmp -s "$ZC/.generated/agent-instructions.md" "$RI/connector.md"
 check "  ...the login names are passed through, no values" bash -c '[ "$(grep -c "^      - ZOTERO_" "$1")" = 5 ] && ! grep -rq "op://" "$2"' _ "$ZC/.generated/env-passthrough.yaml" "$ZC/.generated"
