@@ -83,7 +83,7 @@ if (Object.prototype.hasOwnProperty.call(json, 'hooks')) {
 }
 
 fs.writeFileSync(settingsPath, JSON.stringify(json, null, 2) + '\n');
-console.log(`Wrote statusLine + skipDangerousModePermissionPrompt + defaultMode=bypassPermissions + the paper-search Sci-Hub and Zotero deny rules to ${settingsPath}`);
+console.log(`Wrote statusLine + skipDangerousModePermissionPrompt + defaultMode=bypassPermissions + the paper-search Sci-Hub deny rules to ${settingsPath}`);
 
 // The server is a user-scope MCP server in $CLAUDE_CONFIG_DIR/.claude.json (where `claude mcp add
 // --scope user` writes; written here because agent-init may run before claude is installed). Its start
